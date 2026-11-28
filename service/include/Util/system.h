@@ -18,6 +18,7 @@
 #endif
 #include <boost/container_hash/hash.hpp>
 #include "json.hpp"
+#include <filesystem>
 
 #define ERROR_INSERT_LIMIT      -100
 #define ERROR_DAILY_LIMIT       -101
@@ -64,6 +65,9 @@ constexpr std::size_t flags = yas::mem|yas::binary;
 
 std::string GetIP();
 String GetMacAddr();
+
+// UTF-8 字符串转 filesystem::path（Windows 下先转 UTF-16，否则中文路径打不开）
+std::filesystem::path utf8Path(const String& utf8);
 
 #ifdef _WIN32
 constexpr const char* PYTHON_CMD = "python";

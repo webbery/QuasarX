@@ -224,6 +224,161 @@ function convertBackendToFrontend(data) {
 }
 
 /**
+ * 拆分后端策略脚本：图数据（归一化到前端格式）与顶层附加字段
+ *
+ * @param {Object} script - 服务端 scripts/{name} 的原文
+ * @returns {{ nodes: Array, edges: Array, extras: Object }}
+ */
+function splitBackendScript(script) {
+  const backendNodes = Array.isArray(script.nodes) ? script.nodes : []
+  const backendEdges = Array.isArray(script.edges) ? script.edges : []
+  const edges = normalizeEdgeHandles(backendEdges, backendNodes)
+
+  // 节点参数按 schema 归一化，保证画布能正确渲染
+  const nodes = backendNodes.map((node) => {
+    try {
+      return createStrategyNode({
+        id: node.id,
+        nodeType: node.data?.nodeType,
+        position: node.position,
+        label: node.data?.label,
+        params: node.data?.params,
+      })
+    } catch (err) {
+      console.warn('[splitBackendScript] 节点归一化失败，保留原节点:', node?.id, err)
+      return node
+    }
+  })
+
+  // 顶层附加字段（margin / shadow / capital / backtest / 未来新字段）整体保留
+  const {
+    nodes: _nodes,
+    edges: _edges,
+    name: _name,
+    id: _id,
+    data: _data,
+    ...extras
+  } = script
+
+  return { nodes, edges, extras }
+}
+
+/**
+ * 把下载到的策略落地到本地策略库
+ *
+ * 覆盖语义：本地已有同名策略时，用远程版本替换其版本内容。
+ *
+ * @param {Object} payload - download action 响应：{ name, script, models, provenance }
+ * @param {Object} historyStore - history store 实例
+ * @returns {Promise<{ strategyId: string|null, strategyName: string, warnings: string[] }>}
+ */
+export async function importStrategyFromRemote(payload, historyStore) {
+  const warnings = []
+  const script = payload?.script
+  if (!script || typeof script !== 'object') {
+    message.error('下载内容为空，无法导入')
+    return { strategyId: null, strategyName: '', warnings }
+  }
+
+  const strategyName = payload.name || script.name || ''
+  if (!strategyName) {
+    message.error('下载内容缺少策略名，无法导入')
+    return { strategyId: null, strategyName: '', warnings }
+  }
+
+  const { nodes, edges, extras } = splitBackendScript(script)
+
+  // 写模型文件：label 用服务端返回的权威值，不从 modelFile 字符串反解
+  const models = Array.isArray(payload.models) ? payload.models : []
+  const writtenLabels = new Set()
+  for (const m of models) {
+    if (!m?.label) continue
+    if (m.error || !m.model_json) {
+      warnings.push(`模型「${m.label}」缺失：${m.error || '未返回模型文件'}`)
+      continue
+    }
+    try {
+      const res = await ipcRenderer.invoke('model-bind-write', {
+        strategyName,
+        label: m.label,
+        modelJson: m.model_json,
+        metaJson: m.meta_json || '{}',
+      })
+      if (!res?.success) {
+        warnings.push(`模型「${m.label}」写入本地失败：${res?.error || '未知错误'}`)
+        continue
+      }
+      writtenLabels.add(m.label)
+    } catch (err) {
+      warnings.push(`模型「${m.label}」写入本地失败：${err?.message || '未知错误'}`)
+    }
+  }
+
+  // 模型绑定指向本地已落盘的文件，保证策略可重新部署；
+  // 没落盘成功的绑定清空，避免留下指向不存在文件的悬空绑定
+  for (const node of nodes) {
+    if (node?.data?.nodeType !== 'xgboost') continue
+    const label = node.data?.label
+    if (!label) continue
+    const params = node.data.params || {}
+    if (writtenLabels.has(label)) {
+      params.modelFile = {
+        ...(params.modelFile || {}),
+        value: `production/${strategyName}-${label}.json`,
+        type: params.modelFile?.type || 'file',
+      }
+    } else {
+      params.modelFile = { ...(params.modelFile || {}), value: '' }
+    }
+    node.data.params = params
+  }
+
+  // 找本地同名策略：找到则覆盖其版本，没有则新建
+  const existing = historyStore.strategies.find((s) => s.name === strategyName)
+  const strategyId = existing ? existing.id : await historyStore.addStrategy(strategyName)
+
+  // 覆盖版本：清掉旧版本，再写入下载的版本
+  const oldVersions = historyStore.versions.filter((v) => v.strategyId === strategyId)
+  for (const v of oldVersions) {
+    await historyStore.removeVersion(v.id)
+  }
+  await historyStore.addVersion(
+    strategyId,
+    { nodes, edges },
+    `远程下载 ${new Date().toISOString().slice(0, 10)}`,
+  )
+
+  // 写回策略记录：顶层附加字段 + 归一化图 + 模型绑定
+  const version = new Date().toISOString().slice(0, 19)
+  const bindings = models
+    .filter((m) => m?.label && writtenLabels.has(m.label))
+    .map((m) => ({ label: m.label, version, bound_at: version }))
+
+  const idx = historyStore.strategies.findIndex((s) => s.id === strategyId)
+  if (idx >= 0) {
+    const target = historyStore.strategies[idx]
+    target.script = extras
+    target.graph = { nodes, edges }
+    // 覆盖语义：远端同名字段优先，本地独有字段保留
+    target.data = { ...(target.data || {}), ...(script.data || {}), models: bindings }
+    historyStore.strategies[idx] = target
+  }
+  await historyStore.persistStrategies()
+  await historyStore.initialize()
+
+  if (warnings.length > 0) {
+    message.warning(`策略「${strategyName}」已导入，但有 ${warnings.length} 个问题：${warnings.join('；')}`)
+  } else {
+    message.success(`策略「${strategyName}」已下载到本地`)
+  }
+  console.info(
+    `[importStrategyFromRemote] 导入完成: name=${strategyName}, nodes=${nodes.length}, models=${writtenLabels.size}, warnings=${warnings.length}`,
+  )
+
+  return { strategyId, strategyName, warnings }
+}
+
+/**
  * 从 modelFile 路径提取原策略名和 label
  * 格式: production/{strategyName}-{label}.json
  * @param {string} modelFile

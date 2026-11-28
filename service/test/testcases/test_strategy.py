@@ -616,6 +616,101 @@ class TestStrategyMultipartDeploy:
         assert "不匹配" in body.get("message", "") or "cross" in body.get("message", "").lower()
 
 
+class TestStrategyDownloadAction:
+    """download action：下载策略图 + 关联模型
+
+    - 正常下载返回策略图原文与模型文件
+    - 顶层附加字段随策略图一起返回
+    - 策略不存在返回 404
+    - 路径穿越的 name 被拒绝
+    - 中文策略名可下载
+    """
+
+    DEPLOY_NAME = "test_xgb_download"
+    CN_NAME = "test_下载策略"
+    XGB_LABEL = "XGBTestNode"
+
+    def _headers(self, auth_token):
+        return {"Authorization": auth_token} if auth_token else {}
+
+    def _deploy_multipart(self, auth_token, name):
+        """multipart 部署：带 XGBoost 节点的策略 + 模型文件 + 模型 meta"""
+        deployer = TestStrategyMultipartDeploy()
+        strategy = deployer._xgb_strategy(name, self.XGB_LABEL)
+        files = {
+            "script": ("script.json", json.dumps(strategy).encode("utf-8"), "application/json"),
+            f"model_{self.XGB_LABEL}": (
+                f"{self.XGB_LABEL}.json", deployer._model_bytes(), "application/json"
+            ),
+            f"model_{self.XGB_LABEL}_meta": (
+                f"{self.XGB_LABEL}.meta.json", deployer._meta_bytes(), "application/json"
+            ),
+        }
+        return requests.post(
+            f"{BASE_URL}/strategy", files=files, data={"name": name},
+            headers=self._headers(auth_token), verify=VERIFY_SSL, timeout=60,
+        )
+
+    def _download(self, auth_token, name):
+        return requests.post(
+            f"{BASE_URL}/strategy",
+            json={"action": "download", "name": name},
+            headers=self._headers(auth_token),
+            verify=VERIFY_SSL,
+            timeout=60,
+        )
+
+    def test_download_returns_script_and_models(self, auth_token):
+        resp = self._deploy_multipart(auth_token, self.DEPLOY_NAME)
+        assert resp.status_code == 200, f"deploy failed: {resp.status_code} {resp.text}"
+
+        resp = self._download(auth_token, self.DEPLOY_NAME)
+        assert resp.status_code == 200, f"download failed: {resp.status_code} {resp.text}"
+        body = resp.json()
+        assert body["name"] == self.DEPLOY_NAME
+        assert body["script"]["nodes"], "策略图节点为空"
+
+        models = body["models"]
+        assert len(models) == 1, f"应有 1 个模型，实际 {len(models)}"
+        assert models[0]["label"] == self.XGB_LABEL
+        assert models[0].get("model_json"), "模型文件内容为空"
+        json.loads(models[0]["model_json"])
+        assert models[0].get("meta_json"), "模型 meta 为空"
+
+        api_cleanup_strategy(auth_token, self.DEPLOY_NAME)
+
+    def test_download_keeps_top_level_fields(self, auth_token):
+        """顶层附加字段（如 source）随策略图一起下载"""
+        resp = self._deploy_multipart(auth_token, self.DEPLOY_NAME)
+        assert resp.status_code == 200, f"deploy failed: {resp.status_code} {resp.text}"
+
+        resp = self._download(auth_token, self.DEPLOY_NAME)
+        assert resp.status_code == 200, f"download failed: {resp.status_code} {resp.text}"
+        body = resp.json()
+        assert body["script"].get("source") == "A_hfq", "顶层附加字段丢失"
+
+        api_cleanup_strategy(auth_token, self.DEPLOY_NAME)
+
+    def test_download_unknown_strategy_returns_404(self, auth_token):
+        resp = self._download(auth_token, "test_not_exist_strategy")
+        assert resp.status_code == 404, f"应返回 404，实际 {resp.status_code}: {resp.text}"
+
+    def test_download_rejects_path_traversal(self, auth_token):
+        resp = self._download(auth_token, "../../etc/passwd")
+        assert resp.status_code == 400, f"路径穿越应被拒绝，实际 {resp.status_code}: {resp.text}"
+
+    def test_download_supports_chinese_name(self, auth_token):
+        resp = self._deploy_multipart(auth_token, self.CN_NAME)
+        assert resp.status_code == 200, f"deploy failed: {resp.status_code} {resp.text}"
+
+        resp = self._download(auth_token, self.CN_NAME)
+        assert resp.status_code == 200, f"中文策略名下载失败: {resp.status_code} {resp.text}"
+        body = resp.json()
+        assert body["name"] == self.CN_NAME
+        assert body["script"]["nodes"], "策略图节点为空"
+
+        api_cleanup_strategy(auth_token, self.CN_NAME)
+
 
 # ============== XGBoost 业务层测试 ==============
 

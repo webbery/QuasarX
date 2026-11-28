@@ -8,6 +8,8 @@ export interface Strategy {
   updatedAt: string
   data?: Record<string, any>
   graph?: { nodes: any[]; edges: any[] }
+  /** 策略脚本的顶层附加字段（margin / shadow / capital 等），部署时原样回传服务端 */
+  script?: Record<string, any>
 }
 
 export interface BacktestResult {

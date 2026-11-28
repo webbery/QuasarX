@@ -141,6 +141,14 @@
                                                 <i class="fas fa-file-alt"></i> 日志
                                             </button>
                                             <button
+                                                class="btn btn-download"
+                                                @click="downloadStrategy(s.name)"
+                                                :disabled="isOperating(s.name)"
+                                                title="把该策略的策略图与模型下载到本地策略库"
+                                            >
+                                                <i class="fas fa-download"></i> 下载
+                                            </button>
+                                            <button
                                                 class="btn btn-delete"
                                                 @click="deleteStrategy(s.name)"
                                                 :disabled="isOperating(s.name)"
@@ -226,7 +234,9 @@ import OrderDesk from './orderdesk/OrderDesk.vue'
 import StrategySelectPanel from './StrategySelectPanel.vue'
 import StrategyModelsPanel from './strategy/StrategyModelsPanel.vue'
 import { useStrategyModels } from './strategy/composables/useStrategyModels'
+import { importStrategyFromRemote } from './strategy/composables/useStrategyImportExport'
 import { useStrategyControl } from '../composables/useStrategyControl'
+import { useHistoryStore } from '../stores/history'
 
 const activeTab = ref('realtime')
 const selectedStrategy = ref('')
@@ -300,6 +310,9 @@ const operatingStrategies = ref(new Set())
 
 // 策略生命周期统一入口（启停 / 删除都走这里，URL 与鉴权逻辑只有一份）
 const strategyControl = useStrategyControl()
+
+// 本地策略库（下载落地用）
+const historyStore = useHistoryStore()
 
 /** 策略是否正在执行操作中 */
 const isOperating = (name) => operatingStrategies.value.has(name)
@@ -398,6 +411,23 @@ const deleteStrategy = async (name) => {
             selectedStrategy.value = ''
         }
         await fetchServerStrategies()
+    } finally {
+        operatingStrategies.value.delete(name)
+    }
+}
+
+/** 下载策略到本地策略库 */
+const downloadStrategy = async (name) => {
+    operatingStrategies.value.add(name)
+    try {
+        const result = await strategyControl.download(name)
+        if (!result.success || !result.data) {
+            message.error(result.message || '下载失败')
+            return
+        }
+        await importStrategyFromRemote(result.data, historyStore)
+    } catch (err) {
+        message.error('下载失败：' + (err?.message || '未知错误'))
     } finally {
         operatingStrategies.value.delete(name)
     }
@@ -884,6 +914,16 @@ onUnmounted(() => {
 
 .btn-log:hover:not(:disabled) {
   background: rgba(96, 165, 250, 0.3);
+}
+
+.btn-download {
+  background: rgba(52, 211, 153, 0.15);
+  border: 1px solid rgba(52, 211, 153, 0.3);
+  color: #34d399;
+}
+
+.btn-download:hover:not(:disabled) {
+  background: rgba(52, 211, 153, 0.3);
 }
 
 /* 日志区块（保留给 StrategySelectPanel 内部样式） */

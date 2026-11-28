@@ -62,6 +62,14 @@ namespace {
     }
 } 
 
+std::filesystem::path utf8Path(const String& utf8) {
+#ifdef _WIN32
+    return std::filesystem::path(utf8_to_utf16(utf8));
+#else
+    return std::filesystem::path(utf8);
+#endif
+}
+
 std::string GetIP() {
 #ifdef WIN32
   WSADATA wsaData;

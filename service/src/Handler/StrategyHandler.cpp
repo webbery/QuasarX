@@ -5,6 +5,7 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <yas/serialize.hpp>
 #include "AgentSubSystem.h"
@@ -31,6 +32,42 @@ StrategyHandler::StrategyHandler(Server* server)
 : _close(true), _main(nullptr),HttpHandler(server) {
   sock.id = 0;
 }
+
+namespace {
+// 策略名校验：必须是单一文件名，不含路径分隔符与驱动器前缀
+bool isSafeStrategyName(const String& name) {
+    if (name.empty() || name.size() > 255) return false;
+    bool allDots = true;
+    for (char c : name) {
+        if (c != '.') { allDots = false; break; }
+    }
+    if (allDots) return false;
+    for (char c : name) {
+        if (c == '/' || c == '\\' || c == ':') return false;
+    }
+    return true;
+}
+
+// 解析 scripts/{name} 的安全路径，name 非法时返回空 path
+std::filesystem::path resolveStrategyScriptPath(const String& name) {
+    if (!isSafeStrategyName(name)) return {};
+    std::filesystem::path scriptsDir(SCRIPTS_DIR);
+    std::filesystem::path full = scriptsDir / utf8Path(name);
+    const std::string base = scriptsDir.lexically_normal().string();
+    const std::string norm = full.lexically_normal().string();
+    if (norm.rfind(base, 0) != 0) return {};
+    return full;
+}
+
+// 模型逻辑路径校验：必须是 models/ 下的相对路径
+bool isSafeModelPath(const String& path) {
+    if (path.empty()) return false;
+    if (path[0] == '/' || path[0] == '\\') return false;
+    if (path.find("..") != String::npos) return false;
+    if (path.find(':') != String::npos) return false;
+    return true;
+}
+}  // namespace
 
 StrategyHandler::~StrategyHandler() {
   if (_main) {
@@ -327,6 +364,12 @@ void StrategyHandler::post(const httplib::Request& req, httplib::Response& res) 
         return;
     }
 
+    // 下载策略：策略图原文 + XGBoostNode 绑定的模型文件
+    if (params.contains("action") && params["action"] == "download") {
+        download(params, res);
+        return;
+    }
+
     int mode = params.value("mode", 0);
     if (mode == 2) {// 暂停
         String name = params.value("name", "");
@@ -354,6 +397,11 @@ void StrategyHandler::del(const httplib::Request& req, httplib::Response& res) {
         return;
     }
     String name = params.value("name", "");
+    if (!isSafeStrategyName(name)) {
+        res.status = 400;
+        res.set_content(R"({"message":"invalid strategy name"})", "application/json");
+        return;
+    }
     auto strategySys = _server->GetStrategySystem();
     try {
         strategySys->Stop(name);
@@ -370,9 +418,7 @@ void StrategyHandler::del(const httplib::Request& req, httplib::Response& res) {
         return;
     }
 
-    String erase_file(SCRIPTS_DIR);
-    erase_file += "/" + name;
-    std::filesystem::remove(erase_file);
+    std::filesystem::remove(resolveStrategyScriptPath(name));
 
     // 清理该策略的 XGBoost 模型文件（models/production/{strategyName}-*.json）
     {
@@ -786,12 +832,16 @@ nlohmann::json computeStrategyModels(const String& strategyName, const String& d
     out["models"] = nlohmann::json::array();
 
     // 读策略文件 scripts/{strategyName}
-    String scriptPath = String(SCRIPTS_DIR) + "/" + strategyName;
+    auto scriptPath = resolveStrategyScriptPath(strategyName);
+    if (scriptPath.empty()) {
+        out["error"] = "invalid strategy name";
+        return out;
+    }
     if (!std::filesystem::exists(scriptPath)) {
         out["error"] = "strategy file not found";
         return out;
     }
-    std::ifstream ifs(scriptPath);
+    std::ifstream ifs(scriptPath, std::ios::binary);
     if (!ifs.is_open()) {
         out["error"] = "failed to open strategy file";
         return out;
@@ -952,6 +1002,194 @@ void StrategyHandler::batchModels(const nlohmann::json& params, httplib::Respons
 
     res.status = 200;
     res.set_content(results.dump(), "application/json");
+}
+
+// 下载策略：策略图原文 + XGBoostNode 绑定的模型文件
+// 模型以字符串内嵌（model_json / meta_json），客户端可直接写盘
+void StrategyHandler::download(const nlohmann::json& params, httplib::Response& res) {
+    String name = params.value("name", "");
+    if (name.empty()) {
+        res.status = 400;
+        res.set_content(R"({"message":"missing name"})", "application/json");
+        return;
+    }
+
+    auto scriptPath = resolveStrategyScriptPath(name);
+    if (scriptPath.empty()) {
+        WARN("[StrategyHandler] download rejected: invalid strategy name");
+        res.status = 400;
+        nlohmann::json err;
+        err["message"] = "invalid strategy name";
+        res.set_content(err.dump(), "application/json");
+        return;
+    }
+
+    if (!std::filesystem::exists(scriptPath)) {
+        WARN("[StrategyHandler] download: strategy not found: {}", name);
+        res.status = 404;
+        nlohmann::json err;
+        err["message"] = "strategy not found";
+        err["name"] = name;
+        res.set_content(err.dump(), "application/json");
+        return;
+    }
+
+    nlohmann::json scriptJson;
+    {
+        std::ifstream ifs(scriptPath, std::ios::binary);
+        if (!ifs.is_open()) {
+            res.status = 500;
+            nlohmann::json err;
+            err["message"] = "failed to open strategy file";
+            err["name"] = name;
+            res.set_content(err.dump(), "application/json");
+            return;
+        }
+        try {
+            scriptJson = nlohmann::json::parse(ifs);
+        } catch (const std::exception& e) {
+            WARN("[StrategyHandler] download: invalid strategy JSON '{}': {}", name, e.what());
+            res.status = 400;
+            nlohmann::json err;
+            err["message"] = "strategy file invalid JSON";
+            err["error"] = e.what();
+            res.set_content(err.dump(), "application/json");
+            return;
+        }
+    }
+    if (!scriptJson.is_object()) {
+        res.status = 400;
+        nlohmann::json err;
+        err["message"] = "strategy file is not a JSON object";
+        res.set_content(err.dump(), "application/json");
+        return;
+    }
+
+    // nodes 兼容两种位置：顶层 nodes（当前权威格式）与早期格式 graph.nodes
+    const nlohmann::json* nodes = nullptr;
+    if (scriptJson.contains("graph") && scriptJson["graph"].is_object() &&
+        scriptJson["graph"].contains("nodes") && scriptJson["graph"]["nodes"].is_array()) {
+        nodes = &scriptJson["graph"]["nodes"];
+    } else if (scriptJson.contains("nodes") && scriptJson["nodes"].is_array()) {
+        nodes = &scriptJson["nodes"];
+    }
+    if (!nodes) {
+        res.status = 400;
+        nlohmann::json err;
+        err["message"] = "strategy has no nodes";
+        res.set_content(err.dump(), "application/json");
+        return;
+    }
+
+    const String dbPath = _server->GetConfig().GetDatabasePath();
+    const std::filesystem::path modelsRoot = utf8Path(dbPath) / "models";
+    const std::filesystem::path prodDir = modelsRoot / "production";
+
+    nlohmann::json models = nlohmann::json::array();
+    for (const auto& node : *nodes) {
+        if (!node.is_object() || !node.contains("data")) continue;
+        const auto& data = node["data"];
+        if (!data.is_object() || data.value("nodeType", "") != "xgboost") continue;
+
+        const String label = data.value("label", "");
+        if (label.empty()) continue;
+
+        nlohmann::json item;
+        item["label"] = label;
+
+        // 模型定位：先按节点自己的 modelFile 逻辑路径解析，解析不到再回退
+        // production/{策略名}-{label}.json
+        String modelFile;
+        if (data.contains("params") && data["params"].is_object() &&
+            data["params"].contains("modelFile")) {
+            const auto& mf = data["params"]["modelFile"];
+            if (mf.is_string()) {
+                modelFile = mf.get<String>();
+            } else if (mf.is_object()) {
+                modelFile = mf.value("value", "");
+            }
+        }
+
+        std::filesystem::path modelPath;
+        String logicalPath;
+        String source;
+        if (!modelFile.empty() && isSafeModelPath(modelFile)) {
+            std::filesystem::path candidate = modelsRoot / utf8Path(modelFile);
+            if (std::filesystem::exists(candidate)) {
+                modelPath = candidate;
+                logicalPath = modelFile;
+                source = modelFile.rfind("production/", 0) == 0 ? "production"
+                       : modelFile.rfind("experiments/", 0) == 0 ? "experiment"
+                       : "strategy_ref";
+            }
+        }
+        if (modelPath.empty()) {
+            logicalPath = "production/" + name + "-" + label + ".json";
+            std::filesystem::path candidate = prodDir / utf8Path(name + "-" + label + ".json");
+            if (std::filesystem::exists(candidate)) {
+                modelPath = candidate;
+                source = "production";
+            }
+        }
+
+        if (modelPath.empty()) {
+            item["error"] = "model file not found";
+            models.push_back(item);
+            continue;
+        }
+
+        std::string modelText;
+        {
+            std::ifstream ifs(modelPath, std::ios::binary);
+            if (!ifs.is_open()) {
+                item["error"] = "failed to read model file";
+                models.push_back(item);
+                continue;
+            }
+            modelText.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+        }
+
+        // meta 与模型同目录同基名：xxx.json → xxx.meta.json（允许缺失）
+        std::string metaText;
+        {
+            std::filesystem::path metaPath = modelPath;
+            metaPath.replace_extension();
+            metaPath += ".meta.json";
+            std::ifstream ifs(metaPath, std::ios::binary);
+            if (ifs.is_open()) {
+                metaText.assign(std::istreambuf_iterator<char>(ifs), std::istreambuf_iterator<char>());
+            }
+        }
+
+        item["model_file"] = logicalPath;
+        item["source"] = source;
+        item["model_json"] = modelText;
+        item["meta_json"] = metaText;
+        models.push_back(item);
+    }
+
+    // provenance：部署时写入 scripts/.prov/{name}/provenance.json，读不到就不带该字段
+    nlohmann::json result;
+    result["message"] = "success";
+    result["name"] = name;
+    result["script"] = scriptJson;
+    result["models"] = models;
+    {
+        std::filesystem::path provPath =
+            std::filesystem::path(SCRIPTS_DIR) / ".prov" / utf8Path(name) / "provenance.json";
+        std::ifstream ifs(provPath, std::ios::binary);
+        if (ifs.is_open()) {
+            try {
+                nlohmann::json prov = nlohmann::json::parse(ifs);
+                if (prov.is_object()) result["provenance"] = prov;
+            } catch (...) {
+                // provenance 损坏不影响下载
+            }
+        }
+    }
+
+    res.status = 200;
+    res.set_content(result.dump(), "application/json");
 }
 
 void StrategyHandler::train(const nlohmann::json& params, httplib::Response& res) {

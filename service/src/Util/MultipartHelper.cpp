@@ -5,16 +5,6 @@
 #include <filesystem>
 #include <fstream>
 
-namespace {
-std::filesystem::path utf8Path(const String& utf8) {
-#ifdef _WIN32
-    return std::filesystem::path(utf8_to_utf16(utf8));
-#else
-    return std::filesystem::path(utf8);
-#endif
-}
-}
-
 bool ParseMultipartScript(const httplib::Request& req, nlohmann::json& scriptJson, String& name, String& errMsg) {
     if (!req.has_file("script")) {
         errMsg = "missing 'script' part in multipart";

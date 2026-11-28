@@ -63,6 +63,30 @@ interface ModelBinding {
   version?: string
 }
 
+/** download action 返回的模型项 */
+export interface DownloadedModel {
+  label: string
+  /** 逻辑路径，如 production/CTA_v16-CTA_v16.json */
+  model_file?: string
+  /** production | experiment | strategy_ref */
+  source?: string
+  /** 模型文件原文 */
+  model_json?: string
+  /** 模型元数据原文 */
+  meta_json?: string
+  /** 定位失败时的原因 */
+  error?: string
+}
+
+/** download action 的响应 */
+export interface StrategyDownload {
+  name: string
+  /** 策略图原文：顶层所有字段 + nodes + edges */
+  script: any
+  models: DownloadedModel[]
+  provenance?: Record<string, any>
+}
+
 /**
  * 收集策略图里所有 XGBoostNode 的模型文件引用。
  * 注意：StrategyFactory.getStrategyGraph() 返回的 nodes 是顶层字段，不是 graph.nodes。
@@ -132,6 +156,45 @@ export function useStrategyControl() {
       return { success: true, data: { strategies, failed } }
     } catch (err: any) {
       const message = errorMessage(err, '查询远程策略失败')
+      lastError.value = message
+      return { success: false, message }
+    }
+  }
+
+  /* ---------------------------------------------------------------------
+   * 下载
+   * ------------------------------------------------------------------- */
+
+  /**
+   * 下载远程 service 上的指定策略：策略图原文 + XGBoostNode 绑定的模型文件。
+   */
+  async function download(name: string): Promise<StrategyOpResult & { data?: StrategyDownload }> {
+    lastError.value = null
+    if (!name) {
+      return { success: false, message: '下载失败：策略名不能为空' }
+    }
+    const client = authedClient()
+    if (!client) {
+      return { success: false, message: NOT_LOGGED_IN }
+    }
+    try {
+      const response = await client.post(apiUrl('/v0/strategy'), {
+        action: 'download',
+        name,
+      })
+      const d = response.data || {}
+      return {
+        success: true,
+        message: d.message || `策略「${name}」已下载`,
+        data: {
+          name: d.name || name,
+          script: d.script,
+          models: Array.isArray(d.models) ? d.models : [],
+          provenance: d.provenance,
+        },
+      }
+    } catch (err: any) {
+      const message = errorMessage(err, '下载失败')
       lastError.value = message
       return { success: false, message }
     }
@@ -320,6 +383,7 @@ export function useStrategyControl() {
     lastError,
     isBusy,
     list,
+    download,
     deploy,
     start,
     stop,

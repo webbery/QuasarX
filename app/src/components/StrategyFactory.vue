@@ -489,9 +489,10 @@ const clearCanvasIfVersionMatches = (versionId) => {
  */
 const getStrategyGraph = () => {
   // 获取策略名称
-  const strategyName = currentStrategyId.value
-    ? strategies.value.find(s => s.id === currentStrategyId.value)?.name || ''
-    : ''
+  const strategy = currentStrategyId.value
+    ? strategies.value.find(s => s.id === currentStrategyId.value)
+    : null
+  const strategyName = strategy?.name || ''
 
   if (!strategyName) {
     console.warn('[StrategyFactory] 未找到策略名称，无法获取图数据')
@@ -499,18 +500,27 @@ const getStrategyGraph = () => {
   }
 
   // 构建图数据（与 runBacktest 中的结构一致）
+  // strategy.script 是从远程下载时保留的顶层附加字段（margin / shadow 等），
+  // 铺在底层让部署时原样回传服务端
   const curGraph = {
+    ...(strategy?.script || {}),
     version: 1,
     id: `strategy_${currentStrategyId.value}`,
     name: strategyName,
-    description: '用户自定义策略',
-    capital: strategyCapital.value || undefined,
-    backtest: backtestRange.value ? {
-      start: backtestRange.value[0],
-      end: backtestRange.value[1]
-    } : undefined,
+    description: strategy?.script?.description || '用户自定义策略',
     nodes: getNodes.value,
     edges: getEdges.value
+  }
+
+  const capital = strategyCapital.value || strategy?.script?.capital
+  if (capital !== undefined) {
+    curGraph.capital = capital
+  }
+  const backtest = backtestRange.value
+    ? { start: backtestRange.value[0], end: backtestRange.value[1] }
+    : strategy?.script?.backtest
+  if (backtest !== undefined) {
+    curGraph.backtest = backtest
   }
 
   // 先序列化为 JSON 字符串，转换中文键名为英文键名，确保 code 为数组，再解析回对象

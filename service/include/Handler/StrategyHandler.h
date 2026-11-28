@@ -37,6 +37,9 @@ private:
   //   （production + 最新 experiments + is_latest），10s TTL 缓存
   void batchModels(const nlohmann::json& params, httplib::Response& res);
 
+  // 下载策略：策略图原文 + XGBoostNode 绑定的模型文件
+  void download(const nlohmann::json& params, httplib::Response& res);
+
   void connect_strategy_service(const String& name, httplib::DataSink& sink);
 
   // 缓存项：value 为已序列化好的 JSON 字符串 + 写入时间，避免每次 deep copy
