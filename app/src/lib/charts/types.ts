@@ -19,6 +19,9 @@ export * from '@/lib/ui/protocol'
 /**
  * 列式数据的一列：名字 + 值数组。
  * 名字与值绑定，避免 `values[i]` 与 `labels[i]` 下标错位。
+ *
+ * 图形相关的可选字段与 `options/timeseries.ts` 的 TimeSeriesColumn 一致 ——
+ * 这里只留数据形状，渲染细节在 builder 侧。
  */
 export interface UiColumn {
   /** 列名（序列名 / 指标名） */
@@ -29,6 +32,22 @@ export interface UiColumn {
   u?: string
   /** 语义色；不给则按值符号推断 */
   tone?: 'good' | 'bad' | 'neutral'
+  /** 图形类型；不给则用默认图形 */
+  type?: 'line' | 'area' | 'bar' | 'scatter'
+  /** 自带 X（值轴场景：分布直方图、散点图） */
+  x?: number[]
+  /** 第三维（散点按它着色） */
+  z?: number[]
+  /** 自定义颜色 */
+  color?: string
+  /** 虚线 */
+  dash?: boolean
+  /** 用哪条 Y 轴 */
+  axis?: 'left' | 'right'
+  /** 与另一列之间填色（包络带）；填的是另一列的名字 */
+  fill_to?: string
+  /** 堆叠组名 */
+  stack?: string
 }
 
 /** 表格列定义 */

@@ -22,30 +22,9 @@ import {
   tableSchema,
   timeSeriesSchema,
 } from './schemas'
+import { TIMESERIES_VIEW_CONTROLS } from './controls'
 import { BENCHMARK_OPTIONS, DEFAULT_BENCHMARK } from './resolvers'
 import type { UiControlDef, UiReducer, UiTypeDefinition } from './types'
-
-/** 图形类型（呈现层控件） */
-const CHART_TYPE_OPTIONS = [
-  { value: 'line', label: '折线' },
-  { value: 'area', label: '面积' },
-  { value: 'bar', label: '柱状' },
-  { value: 'scatter', label: '散点' },
-]
-
-/** 通用时序图的呈现层控件 */
-const TIMESERIES_VIEW_CONTROLS: UiControlDef[] = [
-  {
-    key: 'chart_type',
-    label: '图形',
-    kind: 'select',
-    layer: 'view',
-    options: CHART_TYPE_OPTIONS,
-    default: 'line',
-  },
-  { key: 'smooth', label: '平滑', kind: 'toggle', layer: 'view', default: false },
-  { key: 'legend', label: '图例', kind: 'toggle', layer: 'view', default: false },
-]
 
 /* ============================================================================
  * progress 的事件合并语义
@@ -126,7 +105,14 @@ export const UI_TYPE_DEFS: UiTypeDefinition[] = [  /* ---------- 通用型 -----
     schema: timeSeriesSchema,
     schemaDescription: TIME_SERIES_DESCRIPTION,
     controls: TIMESERIES_VIEW_CONTROLS,
-    defaults: { chart_type: 'line', smooth: false, legend: false },
+    defaults: {
+      chart_type: 'line',
+      smooth: false,
+      legend: false,
+      zoom: 'none',
+      thresholds: true,
+      log_y: false,
+    },
     compact: true,
     exportable: true,
   },
@@ -139,8 +125,7 @@ export const UI_TYPE_DEFS: UiTypeDefinition[] = [  /* ---------- 通用型 -----
     controls: [],
     compact: true,
     exportable: true,
-  },
-  {
+  },  {
     id: 'matrix',
     label: '热力图',
     icon: 'table-cells',

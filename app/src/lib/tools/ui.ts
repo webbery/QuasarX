@@ -121,6 +121,7 @@ function buildersText(): string {
     if (intakeOf(def) === 'resolver') {
       const keys = def.controls.map((c) => `${c.key}=${c.label}`).join(', ')
       lines.push(`  参数：${keys || '无'}`)
+      lines.push(`  查询参数：${def.schemaDescription}`)
     } else {
       lines.push(`  数据形状：${def.schemaDescription}`)
     }
@@ -242,7 +243,14 @@ export const uiTool = tool(
       "1) action='builders' —— 查可用构建器（id、输入形状、可用手势）。第一次用某类型前先查。\n" +
       "2) action='build' builder='<id>' title='<标题>' input={...} —— 构建并渲染：\n" +
       '   系统取数型：input 传查询参数，数据由系统取；其余类型：input 就是数据本身。\n' +
-      '数值必须来自 Tool 返回或用户提供，禁止编造；时间戳用 Unix 秒，百分比用小数。',
+      '数值必须来自 Tool 返回或用户提供，禁止编造；时间戳用 Unix 秒，百分比用小数。\n' +
+      '3) 数据从哪来：先用取数工具拿原始行情，需要派生量（滚动波动率、ACF、直方图、' +
+      '分布拟合、相关矩阵、特征值分解等）时用 javascript 工具写脚本算 —— 沙箱里备好了 ' +
+      'math.* 数学工具（histogramCounts / fitDistribution / mpStats / spectrumRatio 等，' +
+      '与可视化分析面板同一份实现）。算完按 builders 给出的数据形状建图，不要凭印象填数。\n' +
+      '4) timeseries 能表达：多序列/多面板(panels 上下分屏共享 X)、包络带(fill_to)、' +
+      '参考线(thresholds)、双 Y 轴(axis=right)、对数轴(y_scale=log)、' +
+      '值轴散点(列自带 x 与 z)、单列图形(type=line|area|bar|scatter)。',
     schema: z.object({
       action: z.enum(['builders', 'build']).describe('builders=列出可用构建器；build=构建界面'),
       builder: z.string().optional().describe('构建器 id（build 时必填），取值见 builders 的输出'),

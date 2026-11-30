@@ -25,7 +25,7 @@
       </button>
     </div>
 
-    <div ref="chartRef" class="ui-view__canvas" :style="{ height: chartHeight + 'px' }"></div>
+    <div ref="chartRef" class="ui-view__canvas" :style="{ height: chartHeight }"></div>
   </div>
 </template>
 
@@ -38,7 +38,7 @@ import type { ArtifactDensity } from '@/lib/agent/artifacts'
 
 const props = withDefaults(
   defineProps<{
-    data: Record<string, unknown>
+    data: Record<string, unknown> | MatrixData
     params?: Record<string, unknown>
     height?: number
     density?: ArtifactDensity
@@ -94,9 +94,10 @@ const filteredData = computed<MatrixData>(() => {
   }
 })
 
-// 图表高度（考虑筛选条）
+// 图表高度（height ≤ 0 时填满父容器）
 const chartHeight = computed(() => {
-  return props.showFilter ? props.height - 40 : props.height
+  if (props.height <= 0) return '100%'
+  return `${props.showFilter ? props.height - 40 : props.height}px`
 })
 
 const option = computed(() =>
@@ -131,6 +132,8 @@ watch([rowFilter, colFilter], () => nextTick(render))
 <style scoped>
 .ui-view {
   width: 100%;
+  height: 100%;
+  min-height: 180px;
 }
 
 .ui-view__canvas {

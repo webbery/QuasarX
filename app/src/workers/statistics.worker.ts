@@ -1,7 +1,7 @@
 // app/src/workers/statistics.worker.ts
 // Web Worker - 后台计算统计量
 
-import { calculateReturns, computeStatistics } from '@/lib/statistics'
+import { calculateReturns, computeStatistics } from '@/lib/math/statistics'
 
 // Worker 全局类型
 interface WorkerMessage {

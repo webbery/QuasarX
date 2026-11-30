@@ -15,7 +15,14 @@ export * from './schemas'
 export { UI_TYPE_DEFS } from './uiTypes'
 export { getResolver, listResolverIds, BENCHMARK_OPTIONS, DEFAULT_BENCHMARK } from './resolvers'
 export { buildTimeseriesOption } from './options/timeseries'
-export type { TimeSeriesData, TimeSeriesColumn, TimeSeriesMarker, TimeSeriesOptions } from './options/timeseries'
+export type {
+  TimeSeriesData,
+  TimeSeriesColumn,
+  TimeSeriesMarker,
+  TimeSeriesOptions,
+  TimeSeriesPanel,
+  TimeSeriesThreshold,
+} from './options/timeseries'
 export { buildHistogramOption, buildMatrixOption } from './options/histogram'
 export type { HistogramData, MatrixData } from './options/histogram'
 export { buildPriceTrendOption } from './options/priceTrend'

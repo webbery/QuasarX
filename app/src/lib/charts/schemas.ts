@@ -17,6 +17,36 @@ export const uiColumnSchema = z.object({
   v: z.array(z.union([z.number(), z.string(), z.null()])).describe('值数组，允许 null 表示缺数据'),
   u: z.string().optional().describe('单位后缀，如 % / ¥'),
   tone: z.enum(['good', 'bad', 'neutral']).optional().describe('语义色；不给则按值符号推断'),
+  type: z.enum(['line', 'area', 'bar', 'scatter']).optional().describe('图形类型；不给则用默认图形'),
+  x: z.array(z.number()).optional().describe('自带 X 值（分布直方图、散点图用）'),
+  z: z.array(z.number()).optional().describe('第三维数值（散点按它着色，如时间先后）'),
+  color: z.string().optional().describe('自定义颜色，如 #ff9800'),
+  dash: z.boolean().optional().describe('虚线（预测段、参考线用）'),
+  axis: z.enum(['left', 'right']).optional().describe('用哪条 Y 轴；默认左轴'),
+  fill_to: z.string().optional().describe('与另一列之间填色（包络带），填的是另一列的名字'),
+  stack: z.string().optional().describe('堆叠组名；同组序列会相加'),
+})
+
+/** 参考线 / 阈值线 */
+export const uiThresholdSchema = z.object({
+  value: z.number().describe('线的位置（Y 值；axis=x 时是 X 值）'),
+  label: z.string().optional().describe('线上的文字，如「预警 0.5」'),
+  color: z.string().optional().describe('线色'),
+  axis: z.enum(['x', 'y']).optional().describe('竖线（x）还是横线（y）；默认横线'),
+})
+
+/** 面板：一套坐标系（自己的 Y 轴），可含多条序列与若干参考线 */
+export const uiPanelSchema = z.object({
+  title: z.string().optional().describe('面板标题'),
+  x: z.array(z.number()).optional().describe('覆盖共享 X'),
+  x_type: z.enum(['category', 'value']).optional().describe('X 轴类型；value 用于分布图 / 散点图'),
+  cols: z.array(uiColumnSchema).min(1).describe('面板里的序列'),
+  thresholds: z.array(uiThresholdSchema).optional().describe('参考线 / 阈值线'),
+  y_label: z.string().optional().describe('左 Y 轴标题'),
+  y_scale: z.enum(['linear', 'log']).optional().describe('左 Y 轴刻度'),
+  y_min: z.number().optional().describe('左 Y 轴下界'),
+  y_max: z.number().optional().describe('左 Y 轴上界'),
+  right_y_label: z.string().optional().describe('右 Y 轴标题'),
 })
 
 /** 图上标记 */
@@ -40,20 +70,36 @@ export const uiMomentSchema = z.object({
  * timeseries
  * ========================================================================== */
 
-export const timeSeriesSchema = z.object({
-  x: z.array(z.number()).describe('X 轴：时间戳（秒）或序号，长度必须与每列的 v 相同'),
-  cols: z.array(uiColumnSchema).min(1).describe('数据列，每列 { n: 名称, v: 值数组 }'),
-  markers: z.array(uiMarkerSchema).optional().describe('图上标记（买卖点等）'),
-  moments: z.array(uiMomentSchema).optional().describe('关键时刻列表，渲染在图下方的时刻条'),
-  x_label: z.string().optional().describe('X 轴标题'),
-  y_label: z.string().optional().describe('Y 轴标题'),
-  y_format: z.enum(['number', 'percent', 'currency']).optional().describe('Y 轴数值格式'),
-})
+export const timeSeriesSchema = z
+  .object({
+    x: z.array(z.number()).describe('X 轴：时间戳（秒）或序号，长度必须与每列的 v 相同'),
+    cols: z.array(uiColumnSchema).min(1).optional().describe('数据列，每列 { n: 名称, v: 值数组 }'),
+    panels: z.array(uiPanelSchema).min(1).optional().describe('多面板（上下分屏共享 X）；与 cols 二选一'),
+    markers: z.array(uiMarkerSchema).optional().describe('图上标记（买卖点等）'),
+    moments: z.array(uiMomentSchema).optional().describe('关键时刻列表，渲染在图下方的时刻条'),
+    thresholds: z.array(uiThresholdSchema).optional().describe('参考线 / 阈值线'),
+    x_label: z.string().optional().describe('X 轴标题'),
+    y_label: z.string().optional().describe('Y 轴标题'),
+    y_format: z.enum(['number', 'percent', 'currency']).optional().describe('Y 轴数值格式'),
+    x_type: z.enum(['category', 'value']).optional().describe('X 轴类型；value 用于分布图 / 散点图'),
+    y_scale: z.enum(['linear', 'log']).optional().describe('Y 轴刻度'),
+    y_min: z.number().optional().describe('Y 轴下界'),
+    y_max: z.number().optional().describe('Y 轴上界'),
+    right_y_label: z.string().optional().describe('右 Y 轴标题'),
+  })
+  .refine((v) => (v.cols?.length ?? 0) > 0 || (v.panels?.length ?? 0) > 0, {
+    message: '需要 cols 或 panels 至少一个',
+    path: ['cols'],
+  })
 
 export const TIME_SERIES_DESCRIPTION =
-  '{ x: number[], cols: [{ n: 列名, v: number[], u?: 单位, tone?: good|bad|neutral }], ' +
-  'x_label?, y_label?, y_format?: number|percent|currency, markers?: [{ x: 下标, kind?: buy|sell|point, label? }], ' +
-  'moments?: [{ id, timestamp, title, detail?, severity? }] }'
+  '{ x: number[], cols: [{ n: 列名, v: number[], u?: 单位, tone?: good|bad|neutral, ' +
+  'type?: line|area|bar|scatter, x?: 自带X, z?: 第三维, color?, dash?, axis?: left|right, ' +
+  'fill_to?: 另一列名（包络带）, stack? }], panels?: [{ title?, x?, x_type?: category|value, cols, ' +
+  'thresholds?: [{ value, label?, color?, axis?: x|y }], y_label?, y_scale?: linear|log, y_min?, y_max?, ' +
+  'right_y_label? }], thresholds?: [{ value, label?, color?, axis?: x|y }], ' +
+  'x_label?, y_label?, y_format?: number|percent|currency, x_type?: category|value, y_scale?: linear|log, ' +
+  'y_min?, y_max?, right_y_label?, markers?, moments? }'
 
 /* ============================================================================
  * histogram

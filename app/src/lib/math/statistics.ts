@@ -103,6 +103,42 @@ export function computeStatistics(returns: number[]): StatisticsResult {
 }
 
 /**
+ * 直方图分箱（波动率面板与 Agent 脚本同款约定）
+ *
+ * 箱数默认 sqrt(n) 向上取整，夹在 [20, 50]；箱中心为箱边界中点；
+ * 最后一个箱含右端点。
+ *
+ * @param values 样本
+ * @param binCount 箱数；不给则按 sqrt(n) 规则
+ * @returns 箱中心、每箱计数、箱宽
+ */
+export function histogramCounts(
+  values: number[],
+  binCount?: number,
+): { centers: number[]; counts: number[]; binWidth: number } {
+  const n = values.length
+  if (!n) return { centers: [], counts: [], binWidth: 0 }
+
+  const bins = binCount ?? Math.min(50, Math.max(20, Math.ceil(Math.sqrt(n))))
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  const binWidth = (max - min || 1) / bins
+
+  const centers: number[] = []
+  const counts: number[] = []
+  for (let i = 0; i < bins; i++) {
+    const low = min + i * binWidth
+    centers.push(low + binWidth / 2)
+    const count = values.filter((v) =>
+      i === bins - 1 ? v >= low && v <= low + binWidth : v >= low && v < low + binWidth,
+    ).length
+    counts.push(count)
+  }
+
+  return { centers, counts, binWidth }
+}
+
+/**
  * 计算直方图
  * @param data 数据数组
  * @param numBins 箱子数量

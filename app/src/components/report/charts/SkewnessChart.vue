@@ -30,7 +30,7 @@
 import { ref, computed, watch, onMounted, onUnmounted, toRaw, nextTick } from 'vue'
 import * as echarts from 'echarts'
 import { useECharts, createBaseChartOption } from '../composables/useECharts'
-import { generateNormalDistribution } from '@/lib/statistics'
+import { generateNormalDistribution } from '@/lib/math/statistics'
 
 interface Props {
   /** 偏度值（后端传入，备用） */

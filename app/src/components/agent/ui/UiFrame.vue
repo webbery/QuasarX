@@ -406,7 +406,9 @@ const bodyRef = ref<HTMLElement | null>(null)
 
 /** 是否能导出 PNG（图表类才有 ECharts 实例） */
 const canExportPng = computed(
-  () => typeDef.value?.exportable === true && ['timeseries', 'histogram', 'matrix'].includes(props.spec.type),
+  () =>
+    typeDef.value?.exportable === true &&
+    ['timeseries', 'histogram', 'matrix'].includes(props.spec.type),
 )
 
 /** 是否能导出 CSV */

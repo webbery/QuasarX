@@ -10,9 +10,9 @@
 
 import { registerUiType } from '@/lib/charts/registry'
 import { UI_TYPE_DEFS } from '@/lib/charts/uiTypes'
-import LineChartView from './LineChartView.vue'
-import HistogramView from './HistogramView.vue'
-import MatrixView from './MatrixView.vue'
+import TimeseriesView from '@/components/charts/TimeseriesView.vue'
+import HistogramView from '@/components/charts/HistogramView.vue'
+import MatrixView from '@/components/charts/MatrixView.vue'
 import TableView from './TableView.vue'
 import MetricView from './MetricView.vue'
 import ProgressView from './ProgressView.vue'
@@ -21,7 +21,7 @@ let registered = false
 
 /** id → 渲染组件 */
 const COMPONENTS: Record<string, unknown> = {
-  timeseries: LineChartView,
+  timeseries: TimeseriesView,
   histogram: HistogramView,
   matrix: MatrixView,
   table: TableView,

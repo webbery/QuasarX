@@ -19,11 +19,68 @@
 
 import { tool } from "@langchain/core/tools"
 import { z } from "zod"
+import { calculateReturns, histogramCounts } from "@/lib/math/statistics"
+import {
+  erf,
+  fitAllDistributions,
+  fitDistribution,
+  ksTone,
+  laplaceCDF,
+  laplacePDF,
+  logGamma,
+  normalCDF,
+  normalPDF,
+  regIncBeta,
+  tCDF,
+  tPDF,
+} from "@/lib/math/distribution"
+import {
+  cumulativeVarianceRatio,
+  mpBounds,
+  mpPdf,
+  mpStats,
+  spectrumRatio,
+} from "@/lib/math/matrix"
 
 /** 默认超时 */
 const DEFAULT_TIMEOUT_MS = 5000
 /** 超时上限（防止模型申请一个跑几分钟的脚本） */
 const MAX_TIMEOUT_MS = 15000
+
+/**
+ * 注入沙箱的数学工具
+ *
+ * 派生量（直方图、分布拟合、MP 分解、谱指标比率…）在 lib/math 里只有一份实现，
+ * 面板与 Agent 脚本共用它 —— 同一套算法，两处出数。
+ * 函数不能 postMessage（不能传函数），所以传源码在 Worker 里重建。
+ */
+const MATH_FUNCTIONS: Record<string, (...args: any[]) => any> = {
+  calculateReturns,
+  histogramCounts,
+  fitDistribution,
+  fitAllDistributions,
+  ksTone,
+  logGamma,
+  erf,
+  regIncBeta,
+  normalPDF,
+  normalCDF,
+  tPDF,
+  tCDF,
+  laplacePDF,
+  laplaceCDF,
+  mpBounds,
+  mpPdf,
+  mpStats,
+  spectrumRatio,
+  cumulativeVarianceRatio,
+}
+
+/** 数学工具的源码（Worker 里用 new Function 重建） */
+const MATH_SOURCE = Object.values(MATH_FUNCTIONS).map((fn) => fn.toString()).join("\n")
+
+/** 数学工具的函数名 */
+const MATH_NAMES = Object.keys(MATH_FUNCTIONS)
 
 /**
  * Worker 引导源码
@@ -60,6 +117,19 @@ export const WORKER_BOOTSTRAP = `
     var data = ev.data || {};
     var logs = [];
 
+    // 重建注入的数学工具（源码随消息带过来）
+    var math = {};
+    try {
+      if (data.mathSource && data.mathNames) {
+        var body = data.mathSource + "\\nreturn {" + data.mathNames.map(function (n) {
+          return n + ":" + n;
+        }).join(",") + "};";
+        math = (new Function(body))();
+      }
+    } catch (e) {
+      math = {};
+    }
+
     function stringify(v) {
       try {
         var s = JSON.stringify(v);
@@ -84,10 +154,10 @@ export const WORKER_BOOTSTRAP = `
 
     try {
       var fn = new Function(
-        "print", "system", "now",
+        "print", "system", "now", "math",
         '"use strict";\\nreturn (async () => {\\n' + String(data.script || "") + '\\n})();'
       );
-      Promise.resolve(fn(print, data.system, Date.now())).then(
+      Promise.resolve(fn(print, data.system, Date.now(), math)).then(
         function (v) { nativePost({ ok: true, value: stringify(v), logs: logs }); },
         fail
       );
@@ -205,11 +275,16 @@ function runScript(
       finish({ ok: false, logs: [], error: ev?.message || "脚本执行失败" })
     }
 
-    try {
-      worker.postMessage({ script, system: collectSystemInfo() })
-    } catch (e) {
-      finish({ ok: false, logs: [], error: `脚本投递失败：${e instanceof Error ? e.message : String(e)}` })
-    }
+  try {
+    worker.postMessage({
+      script,
+      system: collectSystemInfo(),
+      mathSource: MATH_SOURCE,
+      mathNames: MATH_NAMES,
+    })
+  } catch (e) {
+    finish({ ok: false, logs: [], error: `脚本投递失败：${e instanceof Error ? e.message : String(e)}` })
+  }
   })
 }
 
@@ -250,6 +325,17 @@ export const javascriptTool = tool(
       "- system：系统信息快照（platform / language / timezone / locale / screen / nodeVersion / cpu 核数 / 内存 …）\n" +
       "- now()：当前时间戳（毫秒）\n" +
       "- print(...)：输出内容（可多次，结果里会带上）\n" +
+      "- math：数学工具（与可视化分析面板同一份实现，算出来的数与面板一致）：\n" +
+      "  histogramCounts(values, binCount?) → { centers, counts, binWidth }（箱数默认 sqrt(n) 夹在 20~50）\n" +
+      "  fitDistribution(returns, 'normal'|'t'|'laplace') → { pdf, ks, aic, bic, params, logLik, ... }\n" +
+      "  fitAllDistributions(returns) → 三种分布的拟合结果，isBest 标出 AIC 最优\n" +
+      "  mpBounds(q) → { lambdaPlus, lambdaMinus }（q = 观测数/标的数）\n" +
+      "  mpPdf(x, q) → Marchenko-Pastur 理论密度\n" +
+      "  mpStats(eigenvalues, numObservations) → { q, lambdaPlus, lambdaMinus, nSignal, signalVarRatio, lambdaRatio }\n" +
+      "  spectrumRatio(mMinus, nEffective) → m⁻/n 比率序列\n" +
+      "  cumulativeVarianceRatio(values) → 累积方差占比(%)\n" +
+      "  calculateReturns(prices) → 简单收益率序列\n" +
+      "  normalPDF/normalCDF/tPDF/tCDF/laplacePDF/laplaceCDF/logGamma/erf/regIncBeta → 分布函数底层\n" +
       "\n" +
       "写法：脚本是函数体，可以用 return 返回结果，顶层也支持 await。\n" +
       "示例：const xs=[1,2,3,4]; const mean=xs.reduce((a,b)=>a+b,0)/xs.length; " +
