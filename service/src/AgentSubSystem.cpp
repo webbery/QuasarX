@@ -8,6 +8,7 @@
 #include "Nodes/ProtectionNode.h"
 #include "Nodes/QuoteNode.h"
 #include "Nodes/DebugNode.h"
+#include "Nodes/XGBoostNode.h"
 #include "Nodes/SignalNode.h"
 #include "Nodes/SignalNodeBase.h"
 #include "StrategyNode.h"
@@ -21,6 +22,7 @@
 #include "BrokerSubSystem.h"
 #include "MarketTiming/ManualTiming.h"
 #include <exception>
+#include <limits>
 #include <stdexcept>
 #include <typeinfo>
 #include <cmath>
@@ -41,6 +43,106 @@
 namespace {
 // 回测中每 N 个 epoch 输出一次性能快照，避免长回测刷屏
 constexpr uint64_t kGraphPerfLogInterval = 200;
+
+// 决策/最后 bar 的输入快照：行情 + 基本面 + 模型特征 + 预测，一行一只标的。
+// 复盘时逐值 diff 就能定位"同一根 bar 两边算出不同信号"的环节（例如成交量口径
+// 不同 → VMD 特征不同 → raw_strength 反号）。基本面字段名取决于 FundamentalNode
+// 配置，这里按类别前缀扫描 context，不写死字段。
+template <typename SymbolRange>
+void DumpLastBarContext(const String& tag, DataContext& context,
+                        const List<QNode*>& graph, const SymbolRange& symbols) {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    auto readLast = [&context, nan](const String& key) -> double {
+        if (!context.exist(key)) return nan;
+        try {
+            auto& v = context.get(key);
+            if (auto* vec = std::get_if<Vector<double>>(&v))
+                return vec->empty() ? nan : vec->back();
+            if (auto* d = std::get_if<double>(&v)) return *d;
+        } catch (...) {}
+        return nan;
+    };
+
+    // 基本面 key 形如 "<symbol>.<category>.<field>"，按类别前缀归类
+    static const Vector<String> kFundTags = {
+        ".profit.", ".balance.", ".cashflow.", ".operation.",
+        ".growth.", ".dupont.", ".dividend."
+    };
+    Map<String, Vector<String>> fundKeys;
+    for (const auto& kv : context.TopKeysBySize(std::numeric_limits<size_t>::max())) {
+        const String& key = kv.first;
+        bool isFund = false;
+        for (const auto& t : kFundTags) {
+            if (key.find(t) != String::npos) { isFund = true; break; }
+        }
+        if (!isFund) continue;
+        auto dot2 = key.find('.', key.find('.') + 1);
+        if (dot2 == String::npos) continue;
+        fundKeys[key.substr(0, dot2)].push_back(key);
+    }
+
+    const XGBoostNode* xgb = nullptr;
+    for (auto node : graph) {
+        if (auto* p = dynamic_cast<XGBoostNode*>(node)) { xgb = p; break; }
+    }
+
+    INFO("[BarDump][{}] bar_time={} symbols={} (行情+基本面+特征+预测)",
+         tag,
+         context.GetTime().empty() ? String("-")
+                                   : ToString(context.GetTime().back(), "%Y-%m-%d %H:%M:%S"),
+         symbols.size());
+
+    for (auto sym : symbols) {
+        const String s = get_symbol(sym);
+        String feats;
+        if (xgb) {
+            auto it = xgb->resolvedFeatures().find(s);
+            if (it != xgb->resolvedFeatures().end()) {
+                for (const auto& key : it->second) {
+                    if (!feats.empty()) feats += " ";
+                    feats += fmt::format("{}={:.6f}", key, readLast(key));
+                }
+            }
+        }
+        String fund;
+        auto fit = fundKeys.find(s);
+        if (fit != fundKeys.end()) {
+            for (const auto& key : fit->second) {
+                if (!fund.empty()) fund += " ";
+                fund += fmt::format("{}={:.4f}", key, readLast(key));
+            }
+        }
+        INFO("[BarDump][{}] {} close={:.4f} org_close={:.4f} open={:.4f} high={:.4f} low={:.4f} "
+             "vol={:.0f} | pred raw={:.6f} p0={:.6f} p1={:.6f} p2={:.6f} | fund[{}] | feat[{}]",
+             tag, s,
+             readLast(s + ".close"), readLast(s + ".org_close"),
+             readLast(s + ".open"), readLast(s + ".high"), readLast(s + ".low"),
+             readLast(s + ".volume"),
+             readLast(s + ".raw_strength"),
+             readLast(s + ".xgb_probs_0"), readLast(s + ".xgb_probs_1"), readLast(s + ".xgb_probs_2"),
+             fund.empty() ? String("-") : fund, feats.empty() ? String("-") : feats);
+    }
+}
+
+// 把最后一根 bar 真正喂进策略图的输入值落盘，与 live 的 [BarDump][live] 同格式。
+// 背景：回测与 live 的成交量口径曾经不一致（EMD/VMD 的输入是 volume），同一根
+// bar 会算出不同特征、甚至相反的信号。两边逐 bar 同格式打印后可直接 diff 复盘。
+void DumpLastBarInputs(const BacktestContext* btContext, uint64_t epochs) {
+    if (!btContext) return;
+    for (auto sym : btContext->getSymbols()) {
+        const QuoteInfo* q = btContext->getQuote(sym);
+        if (!q || q->_time <= 0) continue;
+        INFO("[BarDump][backtest] {} {} close={:.4f} adj_close={:.4f} open={:.4f} "
+             "high={:.4f} low={:.4f} vol={} turnover={:.2f}",
+             get_symbol(sym), ToString(q->_time, "%Y-%m-%d"),
+             q->_close, q->_adj_close, q->_open, q->_high, q->_low,
+             static_cast<long long>(q->_volume), static_cast<double>(q->_turnover));
+    }
+    INFO("[BarDump][backtest] window={}~{} epochs={}",
+         ToString(btContext->getCommonStartTime(), "%Y-%m-%d"),
+         ToString(btContext->getCommonEndTime(), "%Y-%m-%d"),
+         static_cast<long long>(epochs));
+}
 }   // namespace
 
 FlowSubsystem::FlowSubsystem(Server* handle):_handle(handle) {
@@ -371,6 +473,8 @@ run_id_t FlowSubsystem::StartBacktest(const String& strategy, const Set<symbol_t
             auto endTick = std::chrono::high_resolution_clock::now();
             auto duration = std::chrono::duration_cast<std::chrono::duration<double>>(endTick - startTick);
             if (success) {
+                DumpLastBarInputs(btContext, epoch);
+                if (btContext) DumpLastBarContext("backtest", context, flow._graph, btContext->getSymbols());
                 // 统计指标（封装为独立函数）
                 ExecuteNode* endNode = nullptr;
                 for (auto node: flow._graph) {
@@ -549,6 +653,8 @@ void FlowSubsystem::StartBacktestWithExchangeMgr(const String& strategy, run_id_
                 INFO("[Backtest] Loop exited: epochs={}, duration={:.3f}s, success={}", flow._epochCount, duration.count(), success);
             )
             if (success) {
+                DumpLastBarInputs(btContext, flow._epochCount);
+                if (btContext) DumpLastBarContext("backtest", context, flow._graph, btContext->getSymbols());
                 // 统计指标（封装为独立函数）
                 ExecuteNode* endNode = nullptr;
                 for (auto node: flow._graph) {
@@ -2060,6 +2166,34 @@ void FlowSubsystem::StartDaily(const String& strategy, const Set<symbol_t>& symb
                     // 决策锁定：仅最后一根 bar 产出 BUY/SELL；前置 epoch 用于节点 warmup
                     context.SetDecisionBar(i + 1 == maxBars);
 
+                    // 决策 bar 的输入快照：逐标的落盘真正喂进策略图的 OHLCV。
+                    // 回测与 live 的成交量口径曾不一致（VMD/EMD 吃的是 volume），
+                    // 同一根 bar 会算出不同特征、甚至相反的信号，没有这份快照只能猜。
+                    // 只有最后一根 bar 打，不影响日志量（33 行/天）。
+                    if (i + 1 == maxBars) {
+                        String firstBarDate = "-", lastBarDate = "-";
+                        for (auto sym : symbolVec) {
+                            auto& bars = allBars[sym];
+                            if (bars.empty()) continue;
+                            firstBarDate = bars.front().datetime;
+                            lastBarDate = (i < bars.size()) ? bars[i].datetime : bars.back().datetime;
+                            break;   // 窗口按标的对齐，取第一只有数据的即可
+                        }
+                        INFO("[BarDump][live] decision_bar={} window_first={} window_bars={} "
+                             "warmup={} startBar={}",
+                             lastBarDate, firstBarDate, maxBars, warmup, startBar);
+                        for (auto sym : symbolVec) {
+                            auto& bars = allBars[sym];
+                            if (i >= bars.size()) continue;
+                            const auto& bar = bars[i];
+                            INFO("[BarDump][live] {} {} close={:.4f} adj_close={:.4f} open={:.4f} "
+                                 "high={:.4f} low={:.4f} vol={} turnover={:.2f}",
+                                 get_symbol(sym), bar.datetime,
+                                 bar.close, bar.adj_close, bar.open, bar.high, bar.low,
+                                 static_cast<long long>(bar.volume), bar.turnover);
+                        }
+                    }
+
                     // 为每个 symbol 构建 QuoteInfo 写入 context
                     for (auto sym : symbolVec) {
                         auto& bars = allBars[sym];
@@ -2101,6 +2235,12 @@ void FlowSubsystem::StartDaily(const String& strategy, const Set<symbol_t>& symb
                         break;
                     }
                     INFO("[StartDaily] RunGraph ok at epoch {}, bar {}/{}", epoch, i, maxBars);
+                }
+
+                // 决策 bar 的完整输入快照（行情/基本面/特征/预测），与回测的
+                // [BarDump][backtest] 同格式，复盘时逐值 diff。
+                if (success) {
+                    DumpLastBarContext("live", context, flow._graph, symbolVec);
                 }
 
                 // 查找 ManualTiming（无论成功失败都需要）
