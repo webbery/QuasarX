@@ -28,29 +28,23 @@ const char* DownloadBase::ToolFor(DataType type) {
     return "unknown";
 }
 
-String DownloadBase::ShellQuote(const String& s) {
-    String result = "'";
-    for (char c : s) {
-        if (c == '\'') {
-            result += "'\\''";  // 结束单引号，加转义单引号，再开始单引号
-        } else {
-            result += c;
-        }
-    }
-    result += "'";
-    return result;
-}
-
 bool DownloadBase::RunScript(const String& interpreter, const String& script,
-                             const String& args, String& output) {
+                             const Vector<String>& args, String& output) {
     // 脚本都放在 tools 目录下，且脚本内部按「相对脚本目录」读写数据文件，
     // 所以工作目录固定切到 tools。解释器由调用方按配置解析后传进来。
-    String cmd = interpreter + " tools/" + script;
-    if (!args.empty()) {
-        cmd += " " + args;
+    // 参数按 argv 传，不经过 shell —— 路径里的引号和空格不会被改写。
+    Vector<String> argv;
+    argv.push_back(interpreter);
+    argv.push_back("tools/" + script);
+    for (const auto& arg : args) {
+        argv.push_back(arg);
     }
-    INFO("[Download] exec: {}", cmd);
-    return RunCommand(cmd, output);
+    String shown = argv[0];
+    for (size_t i = 1; i < argv.size(); ++i) {
+        shown += " " + argv[i];
+    }
+    INFO("[Download] exec: {}", shown);
+    return RunCommand(argv, output);
 }
 
 bool DownloadBase::ParseManifest(const String& output, nlohmann::json& out) {

@@ -83,10 +83,22 @@ bool FundamentalData::downloadOne(symbol_t symbol, DataCategory category,
     std::error_code ec;
     std::filesystem::create_directories(csvDir, ec);
 
-    String args = "--code " + ShellQuote(sym) + " --category " + cat +
-                  " --download --data-dir " + ShellQuote(csvDir);
-    if (!_startYq.empty()) args += " --start " + _startYq;
-    if (!_endYq.empty())   args += " --end " + _endYq;
+    Vector<String> args;
+    args.push_back("--code");
+    args.push_back(sym);
+    args.push_back("--category");
+    args.push_back(cat);
+    args.push_back("--download");
+    args.push_back("--data-dir");
+    args.push_back(csvDir);
+    if (!_startYq.empty()) {
+        args.push_back("--start");
+        args.push_back(_startYq);
+    }
+    if (!_endYq.empty()) {
+        args.push_back("--end");
+        args.push_back(_endYq);
+    }
 
     String output;
     bool ok = RunScript(_interpreter, "fetch_finance_data.py", args, output);

@@ -47,9 +47,12 @@ int MarginData::Download(const String& dst) {
     std::error_code ec;
     std::filesystem::create_directories(marginDir, ec);
 
-    String args = "--out-dir " + ShellQuote(marginDir);
+    Vector<String> args;
+    args.push_back("--out-dir");
+    args.push_back(marginDir);
     if (!_targetDay.empty()) {
-        args += " --date " + _targetDay;
+        args.push_back("--date");
+        args.push_back(_targetDay);
     }
 
     String output;

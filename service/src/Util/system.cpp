@@ -388,6 +388,186 @@ bool RunCommand(const std::string& cmd, String& output) {
   return true;
 }
 
+namespace {
+
+#ifdef WIN32
+/**
+ * 把 argv 拼成 Windows 命令行（CRT 解析规则）。
+ *
+ * 含空格或引号的参数用双引号包起来；引号前的反斜杠成对转义。
+ */
+String BuildWindowsCommandLine(const Vector<String>& argv) {
+    String line;
+    for (size_t i = 0; i < argv.size(); ++i) {
+        if (i > 0) line += ' ';
+        const String& arg = argv[i];
+        if (arg.empty()) {
+            line += "\"\"";
+            continue;
+        }
+        if (arg.find_first_of(" \t\"") == String::npos) {
+            line += arg;
+            continue;
+        }
+        line += '"';
+        for (size_t j = 0; j < arg.size(); ++j) {
+            size_t backslashes = 0;
+            while (j < arg.size() && arg[j] == '\\') {
+                ++backslashes;
+                ++j;
+            }
+            if (j == arg.size()) {
+                line.append(backslashes * 2, '\\');
+                break;
+            }
+            if (arg[j] == '"') {
+                line.append(backslashes * 2 + 1, '\\');
+                line += '"';
+            } else {
+                line.append(backslashes, '\\');
+                line += arg[j];
+            }
+        }
+        line += '"';
+    }
+    return line;
+}
+#endif
+
+}  // namespace
+
+bool RunCommand(const Vector<String>& argv, String& output) {
+    if (argv.empty()) return false;
+    output.clear();
+#ifdef WIN32
+    SECURITY_ATTRIBUTES sa;
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = NULL;
+    sa.bInheritHandle = TRUE;
+
+    HANDLE hStdoutRd, hStdoutWr;
+    if (!CreatePipe(&hStdoutRd, &hStdoutWr, &sa, 0)) {
+        WARN("RunCommand: CreatePipe failed: err={}", GetLastError());
+        return false;
+    }
+    SetHandleInformation(hStdoutRd, HANDLE_FLAG_INHERIT, 0);
+
+    PROCESS_INFORMATION pi;
+    STARTUPINFOA si;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = hStdoutWr;
+    si.hStdError = hStdoutWr;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+
+    String command = BuildWindowsCommandLine(argv);
+    std::vector<char> mutableCmd(command.begin(), command.end());
+    mutableCmd.push_back('\0');
+
+    BOOL success = CreateProcessA(
+        argv[0].c_str(),
+        mutableCmd.data(),
+        NULL,
+        NULL,
+        TRUE,
+        0,
+        NULL,
+        NULL,
+        &si,
+        &pi
+    );
+
+    if (!success) {
+        DWORD err = GetLastError();
+        CloseHandle(hStdoutWr);
+        CloseHandle(hStdoutRd);
+        WARN("RunCommand: CreateProcess failed: err={} program={}", err, argv[0]);
+        return false;
+    }
+
+    CloseHandle(hStdoutWr);
+
+    const int BUFFER_SIZE = 4096;
+    char buffer[BUFFER_SIZE];
+    DWORD bytesRead;
+    while (true) {
+        BOOL readSuccess = ReadFile(hStdoutRd, buffer, BUFFER_SIZE - 1, &bytesRead, NULL);
+        if (!readSuccess || bytesRead == 0) break;
+        buffer[bytesRead] = '\0';
+        output += buffer;
+    }
+    output = to_utf8(output);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+
+    DWORD exitCode = 0;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    CloseHandle(hStdoutRd);
+
+    if (exitCode != 0) {
+        WARN("RunCommand: child exit code {} program={}", exitCode, argv[0]);
+    }
+    return exitCode == 0;
+#else
+    int pipefd[2];
+    if (pipe(pipefd) == -1) {
+        WARN("RunCommand: pipe() failed: {} (errno={}) program={}",
+             strerror(errno), errno, argv[0]);
+        return false;
+    }
+
+    pid_t pid = fork();
+    if (pid == -1) {
+        WARN("RunCommand: fork() failed: {} (errno={}) program={}",
+             strerror(errno), errno, argv[0]);
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return false;
+    }
+
+    if (pid == 0) {  // 子进程
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        dup2(pipefd[1], STDERR_FILENO);
+        close(pipefd[1]);
+
+        std::vector<char*> cargv;
+        cargv.reserve(argv.size() + 1);
+        for (const auto& arg : argv) {
+            cargv.push_back(const_cast<char*>(arg.c_str()));
+        }
+        cargv.push_back(nullptr);
+        execvp(cargv[0], cargv.data());
+        _exit(127);
+    }
+
+    close(pipefd[1]);
+
+    std::array<char, 128> buffer;
+    ssize_t bytes_read;
+    while ((bytes_read = read(pipefd[0], buffer.data(), buffer.size() - 1)) > 0) {
+        output.append(buffer.data(), bytes_read);
+    }
+    close(pipefd[0]);
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    if (WIFSIGNALED(status)) {
+        WARN("RunCommand: child killed by signal {} (sig={}) program={}",
+             WTERMSIG(status), argv[0]);
+        return false;
+    }
+    if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+        WARN("RunCommand: child exit code {} program={}", WEXITSTATUS(status), argv[0]);
+        return false;
+    }
+    return true;
+#endif
+}
+
 int MovetoLineStart(std::ifstream* fs) {
     fs->seekg(-1, std::ios_base::cur);
     for (int i = fs->tellg(); i > 0; i--) {

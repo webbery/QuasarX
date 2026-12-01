@@ -78,11 +78,21 @@ bool QuoteData::downloadOne(symbol_t symbol, const String& start) {
     bool etf = is_etf(symbol);
     const String assetType = etf ? "etf" : "stock";
 
-    String args = sym + " " + ShellQuote(_dst) +
-                  " --freq " + _freq +
-                  " --asset-type " + assetType;
-    if (!start.empty())   args += " --start " + start;
-    if (!_endDate.empty()) args += " --end " + _endDate;
+    Vector<String> args;
+    args.push_back(sym);
+    args.push_back(_dst);
+    args.push_back("--freq");
+    args.push_back(_freq);
+    args.push_back("--asset-type");
+    args.push_back(assetType);
+    if (!start.empty()) {
+        args.push_back("--start");
+        args.push_back(start);
+    }
+    if (!_endDate.empty()) {
+        args.push_back("--end");
+        args.push_back(_endDate);
+    }
 
     String output;
     bool ok = RunScript(_interpreter, "download_quote_bs.py", args, output);

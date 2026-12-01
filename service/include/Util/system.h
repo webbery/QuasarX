@@ -77,6 +77,8 @@ constexpr const char* PYTHON_CMD = "python3";
 
 bool RunCommand(const std::string& cmd);
 bool RunCommand(const std::string& cmd, String& output);
+/** 按 argv 直接起进程，不经过 shell；参数原样传给目标程序 */
+bool RunCommand(const Vector<String>& argv, String& output);
 
 std::string GetProgramPath();
 

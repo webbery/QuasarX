@@ -2321,8 +2321,18 @@ void Server::EnqueueMail(const String& body, bool isHtml,
     _mailCv.notify_one();
 }
 
-// Shell 转义：对 argv 做单引号转义（RunCommand 走 system()，路径可能含空格）
+// Shell 转义：对 argv 做引号转义（RunCommand 走 system()，路径可能含空格）
+// Windows 走 cmd.exe，只认双引号；单引号在 cmd 里是普通字符，会被原样传进参数。
 static String ShellQuote(const String& s) {
+#ifdef _WIN32
+    String result = "\"";
+    for (char c : s) {
+        if (c == '"') result += '\\';
+        result += c;
+    }
+    result += "\"";
+    return result;
+#else
     String result = "'";
     for (char c : s) {
         if (c == '\'') {
@@ -2333,6 +2343,7 @@ static String ShellQuote(const String& s) {
     }
     result += "'";
     return result;
+#endif
 }
 
 // 私有发送接口：写临时文件 + 拼命令 + RunCommand + 清理

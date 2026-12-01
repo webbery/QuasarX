@@ -135,11 +135,11 @@ protected:
     /// 脚本的工作目录固定是 tools 目录（与既有实现一致：cd ../tools && ...）。
     /// @param interpreter python 解释器（由 PythonEnv 按配置解析）
     /// @param script      脚本文件名，如 "download_quote_bs.py"
-    /// @param args        脚本参数（已自行处理引号）
+    /// @param args        脚本参数（逐个给，不做 shell 转义）
     /// @param output      输出（stdout + stderr 合并，脚本的诊断信息也在这里）
     /// @return            命令是否执行成功（不代表脚本业务成功）
     static bool RunScript(const String& interpreter, const String& script,
-                          const String& args, String& output);
+                          const Vector<String>& args, String& output);
 
     /// 从脚本输出里抠出 JSON manifest。
     /// 脚本的诊断行与 JSON 共用一条管道，所以取第一个 '{' 到最后一个 '}'。
@@ -149,9 +149,6 @@ protected:
     /// 兼容两种形态：字符串数组（fetch_margin_data.py）与对象数组
     /// （fetch_finance_data.py，取对象的 path 字段）。
     static Vector<String> ManifestFiles(const nlohmann::json& manifest);
-
-    /// 给参数加单引号（路径里有空格时用）
-    static String ShellQuote(const String& s);
 
     // ── CSV ──
 
