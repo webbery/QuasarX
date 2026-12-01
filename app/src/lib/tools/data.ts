@@ -40,6 +40,57 @@ function truncateRows(rows: any[], limit: number, formatter: (r: any) => string)
   return lines.join("\n")
 }
 
+/** 等待下载任务到达终态，返回最后一次拿到的状态快照 */
+async function waitJob(
+  axios: any,
+  jobId: number,
+  waitMs: number,
+): Promise<Record<string, unknown>> {
+  const deadline = Date.now() + waitMs
+  let last: Record<string, unknown> = {}
+  while (Date.now() < deadline) {
+    try {
+      const res = await axios.get(`${BASE_URL}/quote`, { params: { job_id: jobId } })
+      last = (res.data ?? {}) as Record<string, unknown>
+    } catch {
+      /* 网络抖动：下一轮再问 */
+    }
+    const status = String(last.status ?? "")
+    if (status === "done" || status === "error" || status === "failed") return last
+    await new Promise((r) => setTimeout(r, 1500))
+  }
+  return last
+}
+
+/** 把任务状态快照转成给模型看的文本 */
+function formatJobStatus(jobId: number, data: Record<string, unknown>): string {
+  const status = String(data.status ?? "unknown")
+  const lines = [`**下载任务 #${jobId}** — ${status}`]
+
+  const progress = data.progress
+  if (progress && typeof progress === "object") {
+    const p = progress as Record<string, unknown>
+    const stage = Number(p.stage)
+    if (Number.isInteger(stage)) lines.push(`  - 阶段: ${stage}`)
+    if (p.symbol) lines.push(`  - 当前标的: ${p.symbol}`)
+    if (p.done !== undefined && p.total !== undefined) {
+      lines.push(`  - 进度: ${p.done}/${p.total}`)
+    }
+    if (p.freq) lines.push(`  - 频率: ${p.freq}`)
+  }
+
+  if (status === "done") {
+    lines.push(`  - 导入行数: ${data.total_rows ?? "未知"}`)
+    if (data.error) lines.push(`  - 提示: ${data.error}`)
+    lines.push("任务已结束，现在可以查表了。")
+  } else if (status === "error" || status === "failed") {
+    lines.push(`  - 错误: ${data.error ?? "未知原因"}`)
+  } else {
+    lines.push("任务仍在进行，稍后再查一次。")
+  }
+  return lines.join("\n")
+}
+
 /**
  * 删除行情数据（由「待确认动作」调用）
  *
@@ -117,7 +168,7 @@ export const dataTool = tool(
         }
 
         case "download_quote": {
-          const { symbols, freq, start, end } = params
+          const { symbols, freq, start, end, wait_ms } = params
           if (!symbols) return "错误：download_quote 需要 symbols 参数（逗号分隔的标的代码）"
 
           const res = await axios.post(`${BASE_URL}/quote`, {
@@ -147,11 +198,30 @@ export const dataTool = tool(
               ? "\n进度在对话里的进度卡上轮询更新（每 3 秒一次）；也可以事后用 list_tables 核对结果。"
               : "\n数据在后台异步下载（服务端未返回 job_id，无法跟踪进度），可用 list_tables 查看。",
           )
+
+          // 等待下载完成：给了 wait_ms 就阻塞到终态，模型不用自己去轮询
+          let waitNote = ""
+          const waitMs = Math.min(Math.max(Number(wait_ms) || 0, 0), 180_000)
+          if (waitMs > 0 && Number.isFinite(jobId) && jobId > 0) {
+            const final = await waitJob(axios, jobId, waitMs)
+            const st = String(final.status ?? "")
+            if (st === "done") {
+              waitNote = `\n下载任务已完成：导入 ${final.total_rows ?? "?"} 行` +
+                (final.error ? `（${final.error}）` : "") + "。现在可以查表。"
+            } else if (st === "error" || st === "failed") {
+              waitNote = `\n下载任务失败：${final.error ?? "未知原因"}`
+            } else {
+              waitNote = `\n等待 ${Math.round(waitMs / 1000)} 秒后任务仍在进行，` +
+                `可用 job_status(action="job_status", job_id=${jobId}) 再查。`
+            }
+          }
+
           lines.push(
             "\n下载是异步的：数据落库前 query_quote 会查不到，这是正常现象。" +
               "不要因为查不到就重复提交下载，也不用报能力缺口 —— " +
-              "告诉用户进度卡在下载，等它跑完再查表。",
+              "要等它完成就用 job_status 查任务状态，或给 download_quote 传 wait_ms。",
           )
+          if (waitNote) lines.push(waitNote)
           const text = lines.join("\n")
 
           // 没有 job_id 就没法关联事件 —— 退化成纯文本，不要造一张永远转圈的卡
@@ -187,6 +257,16 @@ export const dataTool = tool(
           })
 
           return { text, artifact } as ToolArtifactResult
+        }
+
+        case "job_status": {
+          const { job_id } = params
+          const jobId = Number(job_id)
+          if (!Number.isFinite(jobId) || jobId <= 0) {
+            return "错误：job_status 需要 job_id 参数（download_quote 返回的任务号）"
+          }
+          const res = await axios.get(`${BASE_URL}/quote`, { params: { job_id: jobId } })
+          return formatJobStatus(jobId, (res.data ?? {}) as Record<string, unknown>)
         }
 
         case "delete_quote": {
@@ -534,8 +614,15 @@ export const dataTool = tool(
       '',
       '### D. 下载/导入（写，异步触发）',
       '- download_quote：触发下载（symbols 逗号分隔多标的 + freq）。下载≠查询，不要用它代替 query_quote',
+      '- job_status：查下载任务状态（job_id）',
       '- download_finance：触发财务下载（code）',
       '- import_quote：CSV 导入行情表',
+      '',
+      '## 等待异步下载',
+      '下载是后台任务，数据落库前查不到是正常状态。',
+      '- 要等它完成：给 download_quote 传 wait_ms（毫秒，上限 180000），或用 job_status 查 job_id',
+      '- 不要用脚本 sleep 充当等待 —— 脚本执行超时上限 15 秒，等不到下载完成',
+      '- 不要因为查不到就重复提交下载 —— 服务端会复用进行中的任务',
       '',
       '### E. 导出/删除（写）',
       '- export_quote：导出 CSV/JSON',
@@ -555,7 +642,7 @@ export const dataTool = tool(
     ].join('\n'),
     schema: z.object({
       action: z.enum([
-        "list_tables","query_quote","download_quote","delete_quote","import_quote","export_quote",
+        "list_tables","query_quote","download_quote","job_status","delete_quote","import_quote","export_quote",
         "list_finance","query_finance","download_finance","delete_finance",
         "query_stock_info","query_stock_detail","query_stock_verbose",
         "query_index","query_future","query_option_simple","query_option_history","query_option_data",
@@ -563,6 +650,10 @@ export const dataTool = tool(
       table: z.string().optional().describe("行情表名，如 stock_1d / etf_5m；未知时先调 list_tables"),
       symbol: z.string().optional().describe("单标的代码，如 sh.600000（行情）或 SH000001（指数）"),
       symbols: z.string().optional().describe("多标的代码，逗号分隔（仅 download_quote 使用）"),
+      job_id: z.union([z.number(), z.string()]).optional()
+        .describe("任务号（download_quote 返回；job_status 用）"),
+      wait_ms: z.number().optional()
+        .describe("等待下载任务完成的毫秒数（仅 download_quote，上限 180000；不传则不等）"),
       start: z.string().optional().describe("起始日期 YYYY-MM-DD"),
       end: z.string().optional().describe("结束日期 YYYY-MM-DD"),
       freq: z.enum(["daily","5m","15m","30m","60m"]).optional()
