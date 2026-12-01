@@ -18,6 +18,7 @@ import { useQuoteStore } from './quoteStore'
 import { useAccountStore } from './account'
 import { fetchSectorQuotes, calculateTotalAdvanceDecline } from '@/lib/sectorApi'
 import { ArtifactKind, type ArtifactEnvelope } from '@/lib/agent/artifacts'
+import { shallowEqual } from '@/lib/ui/equality'
 import { purgeSessionMemories } from '@/lib/memory/sessionCleanup'
 import {
   META_KEYS,
@@ -824,12 +825,15 @@ export const useChatStore = defineStore('chat', () => {
    *
    * SSE 进度更新后调用：reducer 是纯函数，只改组件内的 ref，不写回产物的话，
    * 存进 IndexedDB 的一直是初始快照 —— 重载页面卡片又从 running 复活。
+   *
+   * 数据未变化时不替换 payload 引用。
    */
   function updateArtifactData(id: string, data: Record<string, unknown>) {
     const artifact = artifacts.value[id]
     if (!artifact) return
     const payload = artifact.payload as { data?: Record<string, unknown> }
     if (!payload || typeof payload !== 'object' || !('data' in payload)) return
+    if (shallowEqual(payload.data ?? {}, data)) return
     artifacts.value[id] = { ...artifact, payload: { ...payload, data } }
     void persistArtifact(artifacts.value[id])
   }

@@ -105,6 +105,7 @@ import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
 import { getUiType, mergeParams } from '@/lib/charts/registry'
 import sseService from '@/ts/SSEService'
 import { isTerminalEvent, matchesBinding, normalizeStatusPayload } from '@/lib/ui/protocol'
+import { registerBindingStop } from '@/lib/ui/bindingRegistry'
 import type { UiBinding, UiReducer } from '@/lib/ui/protocol'
 import { applyAuthHeader } from '@/lib/tools/common/auth'
 import { getResolver } from '@/lib/charts/resolvers'
@@ -195,10 +196,39 @@ let unsubscribeBinding: (() => void) | null = null
 let bindingTimer: ReturnType<typeof setTimeout> | null = null
 /** 回放阶段就命中终态时置位，避免回放后还去订阅（订阅了也没人再退订） */
 let bindingStopped = false
+/** 已到终态：绑定不再重启 */
+let bindingFinished = false
 /** 轮询定时器 */
 let pollTimer: ReturnType<typeof setTimeout> | null = null
 /** 轮询批次号：换了产物后旧请求回来就丢弃 */
 let pollGeneration = 0
+/** 轮询截止时间：绑定生命周期内只算一次 */
+let pollDeadline = 0
+/** 当前卡片身份：产物 id + 绑定身份 */
+let currentIdentity = ''
+/** 在途轮询请求的中止器 */
+let pollAbort: AbortController | null = null
+
+/**
+ * 绑定身份：绑定换了才需要重启，产物数据更新不需要。
+ */
+function bindingIdentity(binding?: UiBinding): string {
+  if (!binding) return 'snapshot'
+  if (binding.kind === 'sse') {
+    return `sse|${binding.event}|${JSON.stringify(binding.match ?? {})}|${binding.statusUrl ?? ''}`
+  }
+  if (binding.kind === 'poll') return `poll|${binding.url}`
+  return 'snapshot'
+}
+
+/**
+ * 卡片身份：产物 id + 绑定身份。
+ *
+ * 产物数据更新不会改变它 —— 这是「进度更新不重启绑定」的关键。
+ */
+const cardIdentity = computed(
+  () => `${props.artifact?.id ?? ''}#${bindingIdentity(props.spec.binding)}`,
+)
 
 function stopBinding() {
   bindingStopped = true
@@ -212,6 +242,8 @@ function stopBinding() {
     clearTimeout(pollTimer)
     pollTimer = null
   }
+  pollAbort?.abort()
+  pollAbort = null
 }
 
 /** 终态写回产物：reducer 只改本地 ref，不写回的话重载页面卡片又从 running 复活 */
@@ -222,12 +254,21 @@ function persistData() {
 }
 
 function startBinding() {
+  const identity = cardIdentity.value
+  if (identity !== currentIdentity) {
+    currentIdentity = identity
+    pollDeadline = 0
+    bindingFinished = false
+  }
+
+  // 换绑定前先停掉旧的：新绑定可能没有 reducer，或不是绑定型
   stopBinding()
-  bindingStopped = false
 
   const binding = props.spec.binding
   const reducer = typeDef.value?.reducer
   if (!binding || !reducer) return
+  if (bindingFinished) return
+  bindingStopped = false
 
   if (binding.kind === 'poll') {
     void startPolling(binding, reducer)
@@ -240,15 +281,19 @@ function startBinding() {
     const event = payload as Record<string, unknown>
     if (!matchesBinding(binding, event)) return
 
-    data.value = reducer(data.value, event)
-    persistData()
-
+    const next = reducer(data.value, event)
     // 两种终态信号都认：事件自带 status 字段（stopOn），或 reducer 把 data.status
     // 收敛到 done/failed（回测这类没有 status 字段的链路，只能从文案里认）
-    const status = (data.value as { status?: unknown }).status
-    if (isTerminalEvent(binding, event) || status === 'done' || status === 'failed') {
-      stopBinding()
+    const status = (next as { status?: unknown }).status
+    const terminal =
+      isTerminalEvent(binding, event) || status === 'done' || status === 'failed'
+    if (terminal) bindingFinished = true
+
+    if (next !== data.value) {
+      data.value = next
+      persistData()
     }
+    if (terminal) stopBinding()
   }
 
   sseService.replay(binding.event, apply)
@@ -262,6 +307,7 @@ function startBinding() {
 /* ---------- 轮询绑定（poll） ---------- */
 
 const POLL_DEFAULT_INTERVAL = 3000
+const POLL_DEFAULT_TIMEOUT = 300_000
 const POLL_REQUEST_TIMEOUT = 10_000
 
 /** 轮询服务端状态接口；载荷归一后走同一个 reducer */
@@ -270,26 +316,45 @@ async function startPolling(
   reducer: UiReducer,
 ): Promise<void> {
   const intervalMs = Math.max(1000, binding.intervalMs ?? POLL_DEFAULT_INTERVAL)
-  const deadline = Date.now() + binding.timeoutMs
+  const timeoutMs =
+    Number.isFinite(binding.timeoutMs) && binding.timeoutMs > 0
+      ? binding.timeoutMs
+      : POLL_DEFAULT_TIMEOUT
+  // 截止时间只算一次：重启绑定不续命
+  if (!pollDeadline) pollDeadline = Date.now() + timeoutMs
+  const deadline = pollDeadline
   const generation = ++pollGeneration
 
   const apply = (payload: Record<string, unknown>) => {
-    data.value = reducer(data.value, payload)
-    persistData()
-    const status = (data.value as { status?: unknown }).status
+    const next = reducer(data.value, payload)
+    const status = (next as { status?: unknown }).status
     // 后端终态有三种：done / failed / error
-    if (status === 'done' || status === 'failed' || status === 'error') stopBinding()
+    const terminal = status === 'done' || status === 'failed' || status === 'error'
+    if (terminal) bindingFinished = true
+
+    if (next !== data.value) {
+      data.value = next
+      persistData()
+    }
+    if (terminal) stopBinding()
   }
 
   const tick = async () => {
     if (bindingStopped || generation !== pollGeneration) return
+    const controller = new AbortController()
+    pollAbort = controller
     try {
       const axios = (await import('axios')).default
       applyAuthHeader(axios)
-      const res = await axios.get(binding.url, { timeout: POLL_REQUEST_TIMEOUT })
+      const res = await axios.get(binding.url, {
+        timeout: POLL_REQUEST_TIMEOUT,
+        signal: controller.signal,
+      })
       if (bindingStopped || generation !== pollGeneration) return
       apply(normalizeStatusPayload((res.data ?? {}) as Record<string, unknown>))
     } catch (e: any) {
+      // 主动取消：不是错误，直接收工
+      if (controller.signal.aborted) return
       // 404：服务端没有这个任务了，再问也没用
       if (e?.response?.status === 404) {
         data.value = {
@@ -298,20 +363,24 @@ async function startPolling(
           detail: '服务端已找不到该任务（可能已过期或被丢弃）',
         }
         persistData()
+        bindingFinished = true
         stopBinding()
         return
       }
       // 其它错误（网络抖动、服务重启）继续轮询，交给总超时兜底
       console.warn('[UI Poll] 轮询失败:', e)
+    } finally {
+      if (pollAbort === controller) pollAbort = null
     }
     if (bindingStopped || generation !== pollGeneration) return
     if (Date.now() >= deadline) {
       data.value = {
         ...data.value,
         status: 'failed',
-        detail: `轮询超时（${Math.round(binding.timeoutMs / 1000)} 秒）仍未拿到终态`,
+        detail: `轮询超时（${Math.round(timeoutMs / 1000)} 秒）仍未拿到终态`,
       }
       persistData()
+      bindingFinished = true
       stopBinding()
       return
     }
@@ -397,8 +466,20 @@ async function onWatchdog(
   stopBinding()
 }
 
-onMounted(startBinding)
-onUnmounted(stopBinding)
+/** 绑定登记的注销函数 */
+let unregisterBindingStop: (() => void) | null = null
+
+onMounted(() => {
+  const id = props.artifact?.id
+  if (id) unregisterBindingStop = registerBindingStop(id, stopBinding)
+  startBinding()
+})
+
+onUnmounted(() => {
+  unregisterBindingStop?.()
+  unregisterBindingStop = null
+  stopBinding()
+})
 
 /* ---------- 导出 ---------- */
 
@@ -514,16 +595,23 @@ onUnmounted(() => {
 
 /* ---------- 产物切换时重置 ---------- */
 
+/** 卡片身份变了：整卡重置并重启绑定 */
+watch(cardIdentity, () => {
+  params.value = mergeParams(typeDef.value, props.spec.params)
+  data.value = props.spec.data ?? {}
+  resolverControls.value = props.spec.controls ?? null
+  resolveError.value = ''
+  maximized.value = false
+  densityRef.value = props.density ?? 'full'
+  startBinding()
+})
+
+/** 产物数据被外部改写时同步到本地 */
 watch(
-  () => props.spec,
-  () => {
-    params.value = mergeParams(typeDef.value, props.spec.params)
-    data.value = props.spec.data ?? {}
-    resolverControls.value = props.spec.controls ?? null
-    resolveError.value = ''
-    maximized.value = false
-    densityRef.value = props.density ?? 'full'
-    startBinding()
+  () => props.spec.data,
+  (next) => {
+    if (next === data.value) return
+    data.value = next ?? {}
   },
 )
 

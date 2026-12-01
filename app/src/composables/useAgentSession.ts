@@ -33,6 +33,7 @@ import { createRetainQueue, type RetainQueue } from '@/lib/memory/retainQueue'
 import { getMemoryStore } from '@/lib/memory/storeProvider'
 import type { MemoryStore } from '@/lib/memory/types'
 import { estimateTokens } from '@/lib/tokens'
+import { stopAllBindings } from '@/lib/ui/bindingRegistry'
 
 export interface RunTurnOptions {
   /** 本轮对应的 user 消息 id（用于切片历史，避免 userInput 与历史重复） */
@@ -445,6 +446,7 @@ export function useAgentSession() {
       abortController.value.abort()
       abortController.value = null
     }
+    stopAllBindings()
   }
 
   return {

@@ -24,6 +24,7 @@ import {
 } from './schemas'
 import { TIMESERIES_VIEW_CONTROLS } from './controls'
 import { BENCHMARK_OPTIONS, DEFAULT_BENCHMARK } from './resolvers'
+import { shallowEqual } from '@/lib/ui/equality'
 import type { UiControlDef, UiReducer, UiTypeDefinition } from './types'
 
 /* ============================================================================
@@ -88,7 +89,8 @@ const progressReducer: UiReducer = (data, event) => {
     else next.status = 'running'
   }
 
-  return next
+  // 内容没变就返回同一个引用，保持引用稳定
+  return shallowEqual(next, data) ? data : next
 }
 
 /**
