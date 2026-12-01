@@ -2,7 +2,7 @@
 #include "Bridge/SIM/BacktestContext.h"
 #include "ExchangeManager.h"
 #include "Util/QuoteDB.h"
-#include "Util/FinanceDB.h"
+#include "Util/data.h"
 #include "Util/datetime.h"
 #include "StrategySubSystem.h"
 #include "Util/finance.h"
@@ -21,6 +21,15 @@
 #endif
 
 #define TICKFLOW_URL    "https://api.tickflow.org"
+
+namespace {
+// 成交量口径判定容差：turnover/(volume*close) 的历史中位数记作 r_hist（≈ VWAP/收盘价）。
+// 同口径时新值与 r_hist 相等，源是「手」时新值是 r_hist 的 100 倍。
+// 两个候选口径相差 100 倍，25% 的容差足以区分，又不会被单日 VWAP 偏离带偏。
+constexpr double kVolumeRatioTolerance = 0.25;
+// 复权因子容差：最新 bar 的 adj/close 与近端中位数偏离超过此比例即判定最新 bar 复权价被写坏
+constexpr double kAdjFactorTolerance = 0.20;
+}   // namespace
 
 TickFlowBridge::TickFlowBridge(Server* server)
     : ExchangeInterface(server),
@@ -186,19 +195,18 @@ void TickFlowBridge::refreshAdjFactor(symbol_t sym) {
         return;
     }
 
-    // query 为 ASC 排序，取最后一条即最新 bar
-    auto bars = quoteDB.query("stock_1d", get_symbol(sym), "", "", 5000);
-    if (bars.empty()) {
-        WARN("[TickFlow] refreshAdjFactor: stock_1d has NO bars for {}, factor stays at previous value",
+    RecentBars recent;
+    if (!LoadRecentBars(sym, recent)) {
+        WARN("[TickFlow] refreshAdjFactor: stock_1d has NO usable bar for {} (无数据或无复权价), "
+             "factor stays at previous value",
              get_symbol(sym));
         return;
     }
 
-    const auto& last = bars.back();
     INFO("[TickFlow] refreshAdjFactor: {} latest bar: date={}, close={:.4f}, adj_close={:.4f}, "
          "open={:.4f}, adj_open={:.4f}, total_bars={}",
-         get_symbol(sym), last.datetime, last.close, last.adj_close,
-         last.open, last.adj_open, bars.size());
+         get_symbol(sym), recent._lastDate, recent._lastClose, recent._lastAdjClose,
+         recent._lastOpen, recent._lastAdjOpen, recent._samples);
 
     // 原始价污染探针：日线相邻两根 bar 的收盘价不可能跳 50% 以上
     // （A 股涨跌幅上限 ±10%/±20%，除权除息由复权因子处理，不改原始价）。
@@ -206,32 +214,105 @@ void TickFlowBridge::refreshAdjFactor(symbol_t sym) {
     // 历史上就发生过（不复权 CSV 缺失时用后复权价顶替，sh.600176 的
     // 2026-11-06 bar：27.45 → 429.40，×15.64），随后所有滚动特征失真。
     // 这里必须喊出来：脏数据静默流进日终回放，比直接失败更贵。
-    if (bars.size() >= 2) {
-        const auto& prev = bars[bars.size() - 2];
-        if (prev.close > 0 && last.close > 0) {
-            const double ratio = last.close / prev.close;
-            if (ratio >= 1.5 || ratio <= 0.667) {
-                WARN("[TickFlow] refreshAdjFactor: {} 原始价疑似被复权污染："
-                     "prev_close({})={:.4f} → close({})={:.4f}，倍数={:.3f}。"
-                     "若 close 列写入了后复权价，日终回放的所有滚动特征都会失真。"
-                     "请检查该 bar 的不复权数据是否缺失。",
-                     get_symbol(sym), prev.datetime, prev.close,
-                     last.datetime, last.close, ratio);
-            }
+    if (recent._prevClose > 0 && recent._lastClose > 0) {
+        const double ratio = recent._lastClose / recent._prevClose;
+        if (ratio >= 1.5 || ratio <= 0.667) {
+            WARN("[TickFlow] refreshAdjFactor: {} 原始价疑似被复权污染："
+                 "prev_close({})={:.4f} → close({})={:.4f}，倍数={:.3f}。"
+                 "若 close 列写入了后复权价，日终回放的所有滚动特征都会失真。"
+                 "请检查该 bar 的不复权数据是否缺失。",
+                 get_symbol(sym), recent._lastDate.substr(0, 10), recent._prevClose,
+                 recent._lastDate.substr(0, 10), recent._lastClose, ratio);
         }
     }
 
-    if (last.close > 0 && last.adj_close > 0) {
-        double factor = last.adj_close / last.close;
+    // 最新 bar 的复权因子与近端中位数偏离过大 → 最新 bar 的复权价与整段历史不是一个基准
+    // （新 bar 用了别的口径的因子，整条复权序列会当场断开），改用近端中位数兜底
+    double factor = recent._factorLast;
+    if (recent._factorMedian > 0) {
+        const double dev = recent._factorLast / recent._factorMedian - 1.0;
+        if (std::abs(dev) > kAdjFactorTolerance) {
+            WARN("[TickFlow] refreshAdjFactor: {} 最新 bar({}) 的复权因子 {:.6f} 与近端中位数 {:.6f} "
+                 "偏离 {:+.2f}%，判定复权基准不一致，改用中位数",
+                 get_symbol(sym), recent._lastDate.substr(0, 10),
+                 recent._factorLast, recent._factorMedian, dev * 100.0);
+            factor = recent._factorMedian;
+        }
+    }
+
+    if (factor > 0) {
         std::lock_guard<std::mutex> lock(_adjFactorMtx);
         double old_factor = _adjFactorCache.count(sym) ? _adjFactorCache[sym] : -1.0;
         _adjFactorCache[sym] = factor;
         INFO("[TickFlow] refreshAdjFactor: {} factor={:.6f} (was {:.6f}, delta={:.6f})",
              get_symbol(sym), factor, old_factor, factor - old_factor);
     } else {
-        WARN("[TickFlow] refreshAdjFactor: {} close={} or adj_close={} <= 0, factor NOT updated",
-             get_symbol(sym), last.close, last.adj_close);
+        WARN("[TickFlow] refreshAdjFactor: {} factor NOT updated", get_symbol(sym));
     }
+}
+
+// 成交量口径标定：TickFlow 的 snapshot volume 是「手」，库里（BaoStock）是「股」。
+// 用 turnover/(volume*close) 这个无量纲比值与历史近端的同一比值对比来判定，不写死系数：
+// 比值与历史一致 → 已经是股；比值是历史的 100 倍 → 源是手，写入前 ×100。
+int64_t TickFlowBridge::calibrateVolumeScale(symbol_t sym, int64_t volume,
+                                             double turnover, double close) {
+    // 无成交（停牌）/无成交额/无价格：无从标定，保持原值
+    if (volume <= 0 || turnover <= 0 || close <= 0) {
+        return 1;
+    }
+
+    const String today = ToString(DateOnly(Now()), "%Y-%m-%d");
+    {
+        std::lock_guard<std::mutex> lock(_volumeScaleMtx);
+        auto it = _volumeScaleCache.find(sym);
+        if (it != _volumeScaleCache.end() && it->second._date == today &&
+            (it->second._decided || it->second._attempts >= 7)) {
+            return static_cast<int64_t>(it->second._scale);
+        }
+    }
+
+    const double r_new = turnover / (static_cast<double>(volume) * close);
+    RecentBars recent;
+    const double r_hist = LoadRecentBars(sym, recent) ? recent._turnRatio : 0.0;
+
+    unsigned scale = 1;
+    bool decided = false;
+    if (r_hist > 0) {
+        const double k = r_new / r_hist;
+        if (std::abs(k - 1.0) <= kVolumeRatioTolerance) {
+            scale = 1;
+            decided = true;
+        } else if (std::abs(k / 100.0 - 1.0) <= kVolumeRatioTolerance) {
+            scale = 100;
+            decided = true;
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(_volumeScaleMtx);
+        auto& st = _volumeScaleCache[sym];
+        st._date = today;
+        st._scale = scale;
+        st._decided = decided;
+        if (decided) {
+            INFO("[TickFlow] calibrateVolumeScale: {} 成交量口径标定：源比值={:.4f} vs 历史基准={:.4f} "
+                 "→ 源是「%s」，写入前 ×{}（历史样本 {} 根）",
+                 get_symbol(sym), r_new, r_hist, scale == 100 ? "手" : "股", scale, recent._samples);
+        } else {
+            if (st._attempts < 7) {
+                ++st._attempts;
+            }
+            if (!st._warned) {
+                st._warned = true;
+                WARN("[TickFlow] calibrateVolumeScale: {} 成交量口径判定不清"
+                     "（源 volume={} turnover={:.2f} close={:.4f} → 比值={:.4f}，"
+                     "历史基准={:.4f}，历史样本 {} 根）—— 保持原值写入，"
+                     "该 bar 的成交量可能与历史不是同一口径",
+                     get_symbol(sym), volume, turnover, close, r_new, r_hist, recent._samples);
+            }
+        }
+    }
+    return static_cast<int64_t>(scale);
 }
 
 double TickFlowBridge::getAdjFactor(symbol_t sym) const {
@@ -239,6 +320,11 @@ double TickFlowBridge::getAdjFactor(symbol_t sym) const {
     auto it = _adjFactorCache.find(sym);
     // 无缓存（如盘中首次 tick、stock_1d 尚无数据）时因子为 1.0，adj_close = 原始价
     return (it != _adjFactorCache.end()) ? it->second : 1.0;
+}
+
+bool TickFlowBridge::hasAdjFactor(symbol_t sym) const {
+    std::lock_guard<std::mutex> lock(_adjFactorMtx);
+    return _adjFactorCache.count(sym) > 0;
 }
 
 bool TickFlowBridge::Release() {
@@ -521,6 +607,30 @@ void TickFlowBridge::workerLoop() {
             }
         }
 
+        // 跨日刷新复权因子缓存：夜间下载会把整段历史的复权基准换掉，
+        // 缓存不跟着换，盘中 QuoteInfo 的 adj 价与收盘落库的 bar 就带着旧基准
+        {
+            const time_t today = DateOnly(Now());
+            const bool crossDay = (today != _adjFactorRefreshDay);
+            if (crossDay) {
+                _adjFactorRefreshDay = today;
+                Vector<symbol_t> syms;
+                {
+                    std::lock_guard<std::mutex> lock(_filterMtx);
+                    for (const auto& code : _filter._symbols) {
+                        const symbol_t sym = TickFlowToSymbol(code);
+                        if (!is_null(sym)) {
+                            syms.push_back(sym);
+                        }
+                    }
+                }
+                for (const auto& sym : syms) {
+                    refreshAdjFactor(sym);
+                }
+                INFO("[TickFlow] 跨日刷新复权因子缓存: {} 个标的", syms.size());
+            }
+        }
+
         // 执行 HTTP 请求 + 发布行情（同线程内 nanomsg 安全）
         FetchQuotes();
 
@@ -582,7 +692,7 @@ void TickFlowBridge::WriteCloseDataToStock1d(const QuoteInfo& quote) {
         return;
     }
 
-    // 构建 QuoteBar（仅原始价格，adj_* 留 0）
+    // 构建 QuoteBar（成交量已在 ParseResponse 统一到「股」，与 BaoStock 历史同口径）
     QuoteBar bar;
     bar.symbol = get_symbol(quote._symbol);
     bar.datetime = ToString(now, "%Y-%m-%d 00:00:00");  // 日线用当天日期
@@ -590,42 +700,29 @@ void TickFlowBridge::WriteCloseDataToStock1d(const QuoteInfo& quote) {
     bar.close = quote._close;
     bar.high = quote._high;
     bar.low = quote._low;
-    bar.volume = quote._volume;
-    bar.turnover = quote._turnover;
-    bar.ext = (quote._volume == 0) ? 0x01 : 0;  // 停牌标记
+    bar.volume = static_cast<int64_t>(quote._volume);
+    bar.turnover = static_cast<double>(quote._turnover);
+    bar.ext = (bar.volume == 0) ? 0x01 : 0;  // 停牌标记（成交量归一化不改变是否为 0）
 
-    // ── 判断复权策略：有分红数据则精算，否则从历史 adj/close 比值取因子 ──
-    auto& financeDB = FinanceDB::instance();
-    Vector<FinanceDB::DividendEvent> events;
-    if (financeDB.isInitialized()) {
-        events = financeDB.getDividendEvents(bar.symbol);
+    // 复权因子取自库里现存序列（refreshAdjFactor 从 stock_1d 最新 bar 读出），
+    // 新 bar 与整条序列同基准；不按分红事件重算整段历史
+    if (!hasAdjFactor(quote._symbol)) {
+        refreshAdjFactor(quote._symbol);
     }
+    const double factor = getAdjFactor(quote._symbol);
+    bar.adj_open  = bar.open  * factor;
+    bar.adj_close = bar.close * factor;
+    bar.adj_high  = bar.high  * factor;
+    bar.adj_low   = bar.low   * factor;
 
-    if (!events.empty()) {
-        // 路径 A：有分红事件 → 先写入 raw bar，再精算全部历史 adj_*
-        if (!quoteDB.upsertBar("stock_1d", bar)) {
-            HandleCloseWriteFailure(bar.symbol);
-            return;
-        }
-        int recalcResult = financeDB.recalcSymbolAdjPrices(bar.symbol, events);
-        INFO("[TickFlow] WriteCloseData: {} | path=dividend-recalc | bars_updated={}",
-             bar.symbol, recalcResult);
-    } else {
-        // 路径 B：无分红事件 → 用缓存因子（来自历史 CSV adj/close 比值）填充 adj_*
-        double factor = getAdjFactor(quote._symbol);
-        bar.adj_open  = bar.open  * factor;
-        bar.adj_close = bar.close * factor;
-        bar.adj_high  = bar.high  * factor;
-        bar.adj_low   = bar.low   * factor;
-
-        if (!quoteDB.upsertBar("stock_1d", bar)) {
-            HandleCloseWriteFailure(bar.symbol);
-            return;
-        }
-        INFO("[TickFlow] WriteCloseData: {} | path=cache-factor | factor={:.6f} "
-             "close={:.4f} adj_close={:.4f}",
-             bar.symbol, factor, bar.close, bar.adj_close);
+    if (!quoteDB.upsertBar("stock_1d", bar)) {
+        HandleCloseWriteFailure(bar.symbol);
+        return;
     }
+    INFO("[TickFlow] WriteCloseData: {} | path=db-factor | factor={:.6f} "
+         "close={:.4f} adj_close={:.4f} volume={} turnover={:.2f}",
+         bar.symbol, factor, bar.close, bar.adj_close,
+         static_cast<long long>(bar.volume), bar.turnover);
 
     // 写成功 → 连续失败计数清零 / 熔断关闭
     HandleCloseWriteSuccess(bar.symbol);
@@ -871,8 +968,15 @@ void TickFlowBridge::ParseResponse(const String& response) {
             quote._close = item.value("last_price", 0.0);
             quote._high = item.value("high", 0.0);
             quote._low = item.value("low", 0.0);
-            quote._volume = item.value("volume", 0);
-            quote._turnover = item.value("amount", 0.0);
+            const double rawAmount = item.value("amount", 0.0);
+            quote._turnover = rawAmount;
+
+            // 成交量口径归一化：TickFlow 的 volume 是「手」，库里（BaoStock）是「股」。
+            // 在入口统一一次，日线落库与分钟线聚合（KBarBuilder）共用同一口径。
+            const int64_t rawVolume = item.value<int64_t>("volume", 0);
+            const int64_t volume = calibrateVolumeScale(quote._symbol, rawVolume,
+                                                        rawAmount, quote._close);
+            quote._volume = static_cast<uint64_t>(volume);
 
             // 涨跌停价：未知，填 0
             quote._upper = 0.0;

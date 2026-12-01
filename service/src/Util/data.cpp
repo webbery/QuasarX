@@ -1030,3 +1030,76 @@ UnderlyingQuoteInfo ResolveUnderlying(const String& underlying, const String& ex
 
     return result;
 }
+
+// === stock_1d 近端 bar 的口径基准 ===
+
+namespace {
+// 标定用的历史窗口：最近 120 个自然日（约 80 根日线）
+constexpr int kRecentBarWindowDays = 120;
+constexpr int kRecentBarLimit = 200;
+
+// 取中位数（会打乱入参顺序）
+double medianOf(Vector<double>& v) {
+    if (v.empty()) return 0.0;
+    const size_t mid = v.size() / 2;
+    std::nth_element(v.begin(), v.begin() + mid, v.end());
+    double m = v[mid];
+    if (v.size() % 2 == 0) {
+        const double lower = *std::max_element(v.begin(), v.begin() + mid);
+        m = (lower + m) / 2.0;
+    }
+    return m;
+}
+}  // anonymous namespace
+
+bool LoadRecentBars(const symbol_t& sym, RecentBars& out) {
+    out = RecentBars{};
+    auto& quoteDB = QuoteDB::instance();
+    if (!quoteDB.isInitialized() || is_null(sym)) {
+        return false;
+    }
+
+    const String from = ToString(ShiftDay(DateOnly(Now()), -kRecentBarWindowDays), "%Y-%m-%d");
+    auto bars = quoteDB.query("stock_1d", get_symbol(sym), from, "", kRecentBarLimit);
+    if (bars.empty()) {
+        // 近端窗口没有数据（长期停牌/退市）：退回全量查询取末尾若干根
+        auto all = quoteDB.query("stock_1d", get_symbol(sym), "", "", 5000);
+        if (all.size() > static_cast<size_t>(kRecentBarLimit)) {
+            all.erase(all.begin(), all.end() - kRecentBarLimit);
+        }
+        bars = std::move(all);
+    }
+    if (bars.empty()) {
+        return false;
+    }
+
+    Vector<double> factors;
+    Vector<double> turnRatios;
+    for (const auto& b : bars) {
+        if (b.close > 0 && b.adj_close > 0) {
+            factors.push_back(b.adj_close / b.close);
+        }
+        // 成交量口径基准只取有成交的 bar（停牌 bar 的 volume/turnover 都是 0）
+        if (b.close > 0 && b.volume > 0 && b.turnover > 0) {
+            turnRatios.push_back(b.turnover / (static_cast<double>(b.volume) * b.close));
+        }
+    }
+    if (factors.empty()) {
+        return false;
+    }
+
+    const auto& last = bars.back();
+    out._lastDate = last.datetime;
+    out._lastOpen = last.open;
+    out._lastClose = last.close;
+    out._lastAdjOpen = last.adj_open;
+    out._lastAdjClose = last.adj_close;
+    if (bars.size() >= 2) {
+        out._prevClose = bars[bars.size() - 2].close;
+    }
+    out._samples = static_cast<int>(bars.size());
+    out._factorLast = factors.back();
+    out._factorMedian = medianOf(factors);
+    out._turnRatio = turnRatios.empty() ? 0.0 : medianOf(turnRatios);
+    return true;
+}

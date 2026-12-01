@@ -107,6 +107,12 @@ private:
     void refreshAdjFactor(symbol_t sym);
     // 读缓存因子（无缓存时返回 1.0）
     double getAdjFactor(symbol_t sym) const;
+    // 缓存里是否已有该标的的复权因子
+    bool hasAdjFactor(symbol_t sym) const;
+
+    // 成交量口径标定：返回写入前的缩放系数（1 = 已是股，100 = 源是手），
+    // 判定不清时返回 1 并打 WARN
+    int64_t calibrateVolumeScale(symbol_t sym, int64_t volume, double turnover, double close);
 
 private:
     String _api_key;
@@ -160,9 +166,22 @@ private:
     // 批次偏移（worker 线程内使用，记录当前请求到哪一批）
     int _offset = 0;
 
-    // 后复权因子缓存: symbol → adj_close/close（收盘 recalc 后刷新，盘中用旧值近似）
+    // 后复权因子缓存: symbol → adj_close/close（收盘落库后刷新，盘中用旧值近似）
     Map<symbol_t, double> _adjFactorCache;
     mutable std::mutex _adjFactorMtx;
+    // 上次刷新复权因子缓存的日期（按天取整）：与今天不同即为跨日，需要重刷
+    time_t _adjFactorRefreshDay = 0;
+
+    // 成交量口径标定结果（按标的 + 按交易日缓存）
+    struct VolumeScaleState {
+        String _date;
+        unsigned _scale : 7 = 1;      // 1 = 已是股，100 = 源是手
+        bool _decided : 1 = false;    // 是否已判定出明确口径
+        bool _warned : 1 = false;     // 判定不清时只告警一次
+        unsigned _attempts : 3 = 0;   // 当日标定尝试次数（0~7）
+    };
+    Map<symbol_t, VolumeScaleState> _volumeScaleCache;
+    mutable std::mutex _volumeScaleMtx;
 
     // ── 收盘数据写入熔断状态 ──────────────────────────────────
     // 阈值：连续这么多次写库失败即熔断。DuckDB 整体失效时一轮 5 个标的就会

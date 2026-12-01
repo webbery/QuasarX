@@ -131,3 +131,22 @@ struct UnderlyingQuoteInfo {
 /// @param product     期权品种名 (如 "50ETF"/"IO"), 用于 underlying 是产品名时反查代码
 UnderlyingQuoteInfo ResolveUnderlying(const String& underlying, const String& exchange,
                                       const String& product = "");
+
+/// === stock_1d 近端 bar 的口径基准 ===
+
+/// 复权因子与成交量口径的基准：都从库里现存的序列取
+struct RecentBars {
+    String _lastDate;
+    double _lastOpen = 0;
+    double _lastClose = 0;
+    double _lastAdjOpen = 0;
+    double _lastAdjClose = 0;
+    double _prevClose = 0;
+    double _factorLast = 0;    ///< 最新一根有效 bar 的 adj_close/close
+    double _factorMedian = 0;  ///< 近端有效 bar 的中位数
+    double _turnRatio = 0;     ///< 近端 turnover/(volume*close) 中位数
+    int _samples = 0;
+};
+
+/// 读某标的 stock_1d 最近若干根 bar（库里没有可用数据时返回 false）
+bool LoadRecentBars(const symbol_t& sym, RecentBars& out);
