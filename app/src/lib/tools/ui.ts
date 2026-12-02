@@ -17,9 +17,8 @@
 import { tool } from '@langchain/core/tools'
 import { z } from 'zod'
 import { getUiType, listBuildableUiTypes, mergeParams, registerUiType } from '@/lib/charts/registry'
-import { getResolver } from '@/lib/charts/resolvers'
 import { UI_TYPE_DEFS } from '@/lib/charts/uiTypes'
-import { UI_SPEC_VERSION, type UiSpec } from '@/lib/ui/protocol'
+import { UI_SPEC_VERSION, type UiControlDef, type UiSpec } from '@/lib/ui/protocol'
 import { makeArtifact, type ToolArtifactResult } from '@/lib/agent/artifacts'
 
 // 先登记契约，builder 列表与校验都从注册表来
@@ -96,10 +95,61 @@ function applyMoments(data: Record<string, unknown>, moments?: MomentInput[]): v
  * builder 清单
  * ========================================================================== */
 
-/** 数据来源：显式声明优先，没写就按有没有 resolver 推断 */
-function intakeOf(def: { intake?: string; resolver?: string }): 'llm' | 'resolver' | 'stream' {
-  if (def.intake === 'resolver' || def.intake === 'stream') return def.intake
-  return def.resolver ? 'resolver' : 'llm'
+/**
+ * 各构建器的示例 input。
+ *
+ * 拼进 builders 清单和校验失败的回复里，让模型照着改。
+ */
+const BUILDER_EXAMPLES: Record<string, string> = {
+  timeseries:
+    '{"x":[1767225600,1767312000],"cols":[{"n":"收盘价","v":[42.0,43.32],"u":"元"}],"x_label":"日期","y_label":"价格"}',
+  histogram: '{"bins":[-0.05,-0.02,0,0.02,0.05],"counts":[12,88,140,95,21]}',
+  matrix:
+    '{"rows":["sh.600549","sz.000657"],"cols":["sh.600549","sz.000657"],"values":[[1,0.62],[0.62,1]],"diverging":true}',
+  table:
+    '{"columns":[{"k":"date","label":"日期"},{"k":"close","label":"收盘","precision":2}],"rows":[{"date":"2026-12-01","close":40.66}]}',
+  metric:
+    '{"items":[{"key":"sharpe","label":"Sharpe","value":0.42,"precision":2},{"key":"mdd","label":"最大回撤","value":-0.83,"format":"percent"}]}',
+}
+
+/** 某构建器的示例 input（progress 这类内部类型没有示例） */
+function exampleOf(id: string): string {
+  return BUILDER_EXAMPLES[id] ?? '（该类型不能直接构建）'
+}
+
+/** 控件的可读描述：类型 + 取值范围 + 默认值 */
+function describeControl(c: UiControlDef): string {
+  const kind =
+    c.kind === 'select'
+      ? `select：${(c.options ?? []).map((o) => `${o.value}=${o.label}`).join(' / ')}`
+      : c.kind === 'slider' || c.kind === 'number'
+        ? `${c.kind}${c.min !== undefined ? ` ${c.min}~${c.max ?? ''}` : ''}${c.step ? `，步长 ${c.step}` : ''}`
+        : c.kind
+  const dflt = c.default === undefined ? '' : `，默认 ${JSON.stringify(c.default)}`
+  const hint = c.hint ? `。${c.hint}` : ''
+  return `  - ${c.key} · ${c.label}（${kind}${dflt}）${hint}`
+}
+
+/** 单个构建器的详细说明：用途、数据形状、控件、示例 */
+function helpText(id: string): string {
+  const def = getUiType(id)
+  if (!def || def.hidden) {
+    return `未知构建器「${id}」。可用：${listBuildableUiTypes().map((d) => d.id).join(' / ')}`
+  }
+
+  const lines = [`【${def.id} · ${def.label}】`]
+  if (def.summary) lines.push(`用途：${def.summary}`)
+  lines.push(`数据形状：${def.schemaDescription}`)
+
+  if (def.controls.length) {
+    lines.push(`控件（用户在卡片上可调，不写就取默认）：`)
+    for (const c of def.controls) lines.push(describeControl(c))
+  } else {
+    lines.push('控件：无')
+  }
+
+  lines.push(`示例：ui(action="build", builder="${def.id}", input=${exampleOf(def.id)})`)
+  return lines.join('\n')
 }
 
 /** 生成 builder 清单文本（给 LLM 看，只列不 hidden 的） */
@@ -108,23 +158,16 @@ function buildersText(): string {
   const lines = [
     `【UI 构建器】共 ${defs.length} 个。用 ui(action="build", builder="<id>", input={...}) 构建。`,
     `同一组数据只选一种最合适的表示，不要为同一内容重复建多张卡（如直方图与频次表二选一）。`,
+    `要看某个构建器的用途与控件，用 ui(action="help", builder="<id>")。`,
   ]
 
   for (const def of defs) {
-    const intake =
-      intakeOf(def) === 'resolver'
-        ? '系统取数（input 传查询参数，数据由系统取）'
-        : '你给数据（input 就是数据本身）'
     const gestures = def.gestures?.length ? ` · 手势：${def.gestures.join('/')}` : ''
-    lines.push('', `- **${def.id}**（${def.label}）· ${intake}${gestures}`)
-
-    if (intakeOf(def) === 'resolver') {
-      const keys = def.controls.map((c) => `${c.key}=${c.label}`).join(', ')
-      lines.push(`  参数：${keys || '无'}`)
-      lines.push(`  查询参数：${def.schemaDescription}`)
-    } else {
-      lines.push(`  数据形状：${def.schemaDescription}`)
-    }
+    lines.push('', `- **${def.id}**（${def.label}）${gestures}`)
+    if (def.summary) lines.push(`  ${def.summary}`)
+    lines.push(`  数据形状：${def.schemaDescription}`)
+    const example = BUILDER_EXAMPLES[def.id]
+    if (example) lines.push(`  示例：${example}`)
   }
 
   return lines.join('\n')
@@ -141,6 +184,14 @@ export const uiTool = tool(
     /* ---------- 列构建器 ---------- */
     if (action === 'builders') {
       return buildersText()
+    }
+
+    /* ---------- 单个构建器说明 ---------- */
+    if (action === 'help') {
+      if (!builder) {
+        return `help 需要 builder 参数。可用：${listBuildableUiTypes().map((d) => d.id).join(' / ')}`
+      }
+      return helpText(builder)
     }
 
     /* ---------- 构建 ---------- */
@@ -166,42 +217,7 @@ export const uiTool = tool(
       source,
     }
 
-    /* ---------- 系统取数 ---------- */
-    if (def.resolver) {
-      const resolver = getResolver(def.resolver)
-      if (!resolver) {
-        return `错误：构建器「${def.id}」声明了 resolver「${def.resolver}」，但它没有注册。`
-      }
-
-      const { moments, ...query } = payload as Record<string, unknown> & { moments?: MomentInput[] }
-      const mergedParams = mergeParams(def, query)
-
-      try {
-        const out = await resolver(mergedParams)
-        const data = { ...(out.data as Record<string, unknown>) }
-        applyMoments(data, moments)
-
-        const spec: UiSpec = {
-          ...baseSpec,
-          params: mergedParams,
-          data,
-          controls: out.controls ?? def.controls,
-        }
-        const artifact = makeArtifact('ui', specTitle, spec, {
-          subtitle,
-          source: source ?? `ui · ${def.id}`,
-        })
-        return {
-          text: `已生成「${specTitle}」（${def.label}），数据由系统取。用户在产物卡上可切换参数。这些数值已展示给用户，正文不要再重复列出，只做结论与解读。`,
-          artifact,
-        } as ToolArtifactResult
-      } catch (e) {
-        const message = e instanceof Error ? e.message : String(e)
-        return `生成「${specTitle}」失败：${message}`
-      }
-    }
-
-    /* ---------- 你给数据 ---------- */
+    /* ---------- 构建：input 就是数据 ---------- */
     const parsed = def.schema.safeParse(payload)
     if (!parsed.success) {
       const issues = parsed.error.issues
@@ -215,10 +231,17 @@ export const uiTool = tool(
         ``,
         `具体问题：`,
         issues,
+        ``,
+        `示例：${exampleOf(def.id)}`,
       ].join('\n')
     }
 
-    const data = { ...(parsed.data as Record<string, unknown>) }
+    // moments 是「时刻」的输入形式（date/title），渲染前转成 markers + moments
+    const { moments, ...data } = parsed.data as Record<string, unknown> & {
+      moments?: MomentInput[]
+    }
+    applyMoments(data, moments)
+
     const spec: UiSpec = {
       ...baseSpec,
       params: mergeParams(def, undefined),
@@ -240,27 +263,39 @@ export const uiTool = tool(
     description:
       '界面构建工具（常驻）。结果适合可视化、需要用户输入、或长任务需要进度时产出界面；' +
       '纯文字回答更合适时不要调用。\n' +
-      "1) action='builders' —— 查可用构建器（id、输入形状、可用手势）。第一次用某类型前先查。\n" +
-      "2) action='build' builder='<id>' title='<标题>' input={...} —— 构建并渲染：\n" +
-      '   系统取数型：input 传查询参数，数据由系统取；其余类型：input 就是数据本身。\n' +
+      "1) action='builders' —— 列出可用构建器（id、用途、数据形状、示例）；第一次用某类型前先查。\n" +
+      "2) action='help' builder='<id>' —— 看某个构建器的用途、全部控件参数与示例。\n" +
+      "3) action='build' builder='<id>' title='<标题>' input={...} —— input 就是数据本身，按 builders 给出的形状给全。\n" +
       '数值必须来自 Tool 返回或用户提供，禁止编造；时间戳用 Unix 秒，百分比用小数。\n' +
-      '3) 数据从哪来：先用取数工具拿原始行情，需要派生量（滚动波动率、ACF、直方图、' +
+      '数据从哪来：先用取数工具拿原始行情，需要派生量（滚动波动率、ACF、直方图、' +
       '分布拟合、相关矩阵、特征值分解等）时用 javascript 工具写脚本算 —— 沙箱里备好了 ' +
-      'math.* 数学工具（histogramCounts / fitDistribution / mpStats / spectrumRatio 等，' +
-      '与可视化分析面板同一份实现）。算完按 builders 给出的数据形状建图，不要凭印象填数。\n' +
-      '4) timeseries 能表达：多序列/多面板(panels 上下分屏共享 X)、包络带(fill_to)、' +
-      '参考线(thresholds)、双 Y 轴(axis=right)、对数轴(y_scale=log)、' +
-      '值轴散点(列自带 x 与 z)、单列图形(type=line|area|bar|scatter)。',
+      'math.* 数学工具（histogramCounts / fitDistribution / mpStats / spectrumRatio 等）。\n' +
+      '示例（按 builder）：\n' +
+      '  - 时间序列：ui(action="build", builder="timeseries", title="<标题>", ' +
+      'input={"x":[1767225600,1767312000],"cols":[{"n":"收盘价","v":[42.0,43.32],"u":"元"}],' +
+      '"x_label":"日期","y_label":"价格"})\n' +
+      '  - 指标卡：ui(action="build", builder="metric", input={"items":' +
+      '[{"key":"sharpe","label":"Sharpe","value":0.42,"precision":2},' +
+      '{"key":"mdd","label":"最大回撤","value":-0.83,"format":"percent"}]})\n' +
+      '  - 表格：ui(action="build", builder="table", input={"columns":' +
+      '[{"k":"date","label":"日期"},{"k":"close","label":"收盘","precision":2}],' +
+      '"rows":[{"date":"2026-12-01","close":40.66}]})\n' +
+      '  - 直方图：ui(action="build", builder="histogram", input={' +
+      '"bins":[-0.05,-0.02,0,0.02,0.05],"counts":[12,88,140,95,21]})\n' +
+      '  - 热力图：ui(action="build", builder="matrix", input={"rows":["sh.600549","sz.000657"],' +
+      '"cols":["sh.600549","sz.000657"],"values":[[1,0.62],[0.62,1]],"diverging":true})',
     schema: z.object({
-      action: z.enum(['builders', 'build']).describe('builders=列出可用构建器；build=构建界面'),
-      builder: z.string().optional().describe('构建器 id（build 时必填），取值见 builders 的输出'),
+      action: z
+        .enum(['builders', 'help', 'build'])
+        .describe('builders=列出可用构建器；help=看某个构建器的用途与控件；build=构建界面'),
+      builder: z.string().optional().describe('构建器 id（help/build 时必填），取值见 builders 的输出'),
       title: z.string().optional().describe('界面标题（build 时建议给）'),
       subtitle: z.string().optional().describe('副标题'),
       source: z.string().optional().describe('数据来源说明'),
       input: z
         .record(z.string(), z.any())
         .optional()
-        .describe('构建器输入：系统取数型传查询参数，其余类型传数据本身'),
+        .describe('构建器输入：数据本身，形状见 builders 的输出'),
     }),
   },
 )

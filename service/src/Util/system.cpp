@@ -556,7 +556,7 @@ bool RunCommand(const Vector<String>& argv, String& output) {
     int status = 0;
     waitpid(pid, &status, 0);
     if (WIFSIGNALED(status)) {
-        WARN("RunCommand: child killed by signal {} (sig={}) program={}",
+        WARN("RunCommand: child killed by signal {} program={}",
              WTERMSIG(status), argv[0]);
         return false;
     }

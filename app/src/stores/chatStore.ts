@@ -152,6 +152,8 @@ export const useChatStore = defineStore('chat', () => {
   /* ---------- 基础状态 ---------- */
   const visible = ref(false)
   const isLoading = ref(false)
+  /** 最近一轮运行被用户中止 —— UI 产物据此停止轮询服务端 */
+  const runAborted = ref(false)
   const marketContext = ref('')
   const useLangGraph = ref(true)
   /** IndexedDB 水合是否完成（false 时 UI 应显示加载态而非空态） */
@@ -960,6 +962,7 @@ ${accountRiskText}
     // 状态
     visible,
     isLoading,
+    runAborted,
     marketContext,
     useLangGraph,
     hydrated,

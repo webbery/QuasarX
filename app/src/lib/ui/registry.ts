@@ -1,14 +1,13 @@
 /**
  * UI 类型注册表（通用层）
  *
- * 每个 UI 类型声明：输入约束（工具约束）+ 参数控件 + 渲染组件 + 数据层 resolver。
+ * 每个 UI 类型声明：输入约束（工具约束）+ 参数控件 + 渲染组件。
  *
  * 新增一种 UI 类型的完整步骤：
  *   1. 在 protocol.ts 的 UI_TYPE 里登记 id
  *   2. 写 zod schema（input 的形状约束）与 schemaDescription（给 LLM 看的说明）
  *   3. 写渲染组件（收 data + params + density）
  *   4. 在 registerUiTypes.ts 里登记组件
- *   5. （可选）在 charts/resolvers.ts 里 registerResolver 供数据层控件回源
  *
  * ui 工具不需要改 —— 它的 builder 列表与校验都从这张表生成。
  */

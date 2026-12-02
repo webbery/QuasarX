@@ -1,9 +1,11 @@
 /**
  * UI 类型的**契约**定义（不含渲染组件）
  *
- * 放在 lib 层是为了让工具层（ui）能拿到 schema / 控件 / resolver，
+ * 放在 lib 层是为了让工具层（ui）能拿到 schema / 控件，
  * 而不必把 .vue 组件拉进 LLM 调用链。
  * 渲染组件由 components/agent/ui/registerUiTypes.ts 在注册时补上。
+ *
+ * 数据来源只有两处：LLM 按 schema 给的 data，或服务端流式推（progress）。
  */
 
 import {
@@ -23,7 +25,6 @@ import {
   timeSeriesSchema,
 } from './schemas'
 import { TIMESERIES_VIEW_CONTROLS } from './controls'
-import { BENCHMARK_OPTIONS, DEFAULT_BENCHMARK } from './resolvers'
 import { shallowEqual } from '@/lib/ui/equality'
 import type { UiControlDef, UiReducer, UiTypeDefinition } from './types'
 
@@ -96,13 +97,14 @@ const progressReducer: UiReducer = (data, event) => {
 /**
  * 全部 UI 类型的契约。
  *
- * 通用型：LLM 自己给 data，只有呈现层控件。
- * 领域型：数据由 resolver 出，带数据层控件（换基准、换标的）。
+ * 数据由调用方（LLM 或工具）按 schema 给，类型自身只声明呈现层控件。
  */
 export const UI_TYPE_DEFS: UiTypeDefinition[] = [  /* ---------- 通用型 ---------- */
   {
     id: 'timeseries',
     label: '时序图',
+    summary:
+      '把一条或多条数值序列画成折线/面积/柱状/散点；支持多面板上下分屏、参考线、双 Y 轴、对数轴、买卖点标记。',
     icon: 'chart-line',
     schema: timeSeriesSchema,
     schemaDescription: TIME_SERIES_DESCRIPTION,
@@ -121,6 +123,7 @@ export const UI_TYPE_DEFS: UiTypeDefinition[] = [  /* ---------- 通用型 -----
   {
     id: 'histogram',
     label: '分布直方图',
+    summary: '展示数值的分布：给定分箱边界与每箱计数，柱高是落在这个区间的样本数。',
     icon: 'chart-bar',
     schema: histogramSchema,
     schemaDescription: HISTOGRAM_DESCRIPTION,
@@ -130,11 +133,12 @@ export const UI_TYPE_DEFS: UiTypeDefinition[] = [  /* ---------- 通用型 -----
   },  {
     id: 'matrix',
     label: '热力图',
+    summary: '二维数值按色阶铺成矩阵，常用于相关性矩阵、协方差矩阵、多标的多指标对比。',
     icon: 'table-cells',
     schema: matrixSchema,
     schemaDescription: MATRIX_DESCRIPTION,
     controls: [
-      { key: 'diverging', label: '双向色阶', kind: 'toggle', layer: 'view', default: false },
+      { key: 'diverging', label: '双向色阶', kind: 'toggle', default: false },
     ],
     compact: true,
     exportable: true,
@@ -142,6 +146,7 @@ export const UI_TYPE_DEFS: UiTypeDefinition[] = [  /* ---------- 通用型 -----
   {
     id: 'table',
     label: '表格',
+    summary: '结构化明细表：列可配格式与小数位，适合逐行数值（K 线明细、指标对比）。',
     icon: 'table',
     schema: tableSchema,
     schemaDescription: TABLE_DESCRIPTION,
@@ -150,7 +155,6 @@ export const UI_TYPE_DEFS: UiTypeDefinition[] = [  /* ---------- 通用型 -----
         key: 'max_rows',
         label: '显示行数',
         kind: 'slider',
-        layer: 'view',
         min: 5,
         max: 200,
         step: 5,
@@ -164,6 +168,7 @@ export const UI_TYPE_DEFS: UiTypeDefinition[] = [  /* ---------- 通用型 -----
   {
     id: 'metric',
     label: '指标',
+    summary: '一组关键指标的卡片，适合一屏看几个结论数字（Sharpe、回撤、胜率等）。',
     icon: 'gauge',
     schema: metricSchema,
     schemaDescription: METRIC_DESCRIPTION,
@@ -175,6 +180,7 @@ export const UI_TYPE_DEFS: UiTypeDefinition[] = [  /* ---------- 通用型 -----
   {
     id: 'progress',
     label: '任务进度',
+    summary: '长任务进度条：阶段条 + 进度槽，由工具或动作产生。',
     icon: 'spinner',
     schema: progressSchema,
     schemaDescription: PROGRESS_DESCRIPTION,

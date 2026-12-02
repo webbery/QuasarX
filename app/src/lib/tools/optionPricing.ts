@@ -10,6 +10,7 @@
 import { tool } from "@langchain/core/tools"
 import { z } from "zod"
 import { applyAuthHeader, getAuthToken } from "./common/auth"
+import { checkDateArg } from "./common/args"
 
 const BASE_URL = "/v0"
 
@@ -257,6 +258,10 @@ export const optionPricingTool = tool(
           }
           if (expiry_days === undefined || volatility === undefined) {
             return "错误：pricing_multi 需要 expiry_days 和 volatility 参数"
+          }
+          for (const [i, c] of contracts.entries()) {
+            const err = checkDateArg(c.expiry, `contracts[${i}].expiry`)
+            if (err) return err
           }
 
           const res = await axios.post(`${BASE_URL}/option/pricing_multi`, {

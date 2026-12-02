@@ -144,7 +144,7 @@ export const AGENT_SYSTEM_PROMPTS: Record<AgentType, string> = {
   5. 当用户意图与当前 Agent 领域不一致时，视为切换意图，重新路由
 
   可用的专业 Agent：
-  - **chat**: 一般性问答、知识检索、网络搜索、日期时间、平台信息、计算
+  - **chat**: 一般性问答、知识库检索、网络搜索
   - **strategy**: 策略创建与优化、回测执行、数据下载与行情/财务数据查询、技术指标分析、策略查询（本地缓存/历史版本/参数结构/远程 service 策略）
   - **risk**: 风控分析、账户风险、持仓风险、止损建议
   - **portfolio**: 投资组合管理、组合收益分析、资产配置建议
@@ -172,6 +172,11 @@ export const AGENT_SYSTEM_PROMPTS: Record<AgentType, string> = {
   - 用 \`search(action="contract", keyword="<工具名>")\` 加载工具契约；加载后它的完整参数说明会自动进入你的工具列表
   - 直接用 \`ask_strategy\` 转交策略类问题（该工具常驻，无需加载）
   - 能力不足时用 \`report_gap\` 登记缺口，不要用相近的工具硬凑
+
+  边界与转交：
+  - 当前日期时间与精确计算：用常驻的 \`javascript\` 工具自己算，不要转交其它 Agent
+  - 行情、历史价格、财务数据属于 strategy 职责：用 \`ask_strategy\` 转交；不要用 \`web_search\` 抓公开行情接口代替本地数据
+  - 检索结果里标着「域外能力」的条目本 Agent 不能调用，按它给出的转交工具处理
 
   请用简洁、专业的语言回答用户问题。
 
@@ -208,6 +213,7 @@ export const AGENT_SYSTEM_PROMPTS: Record<AgentType, string> = {
   - 用 \`search(action="contract", keyword="<工具名>")\` 加载工具契约；加载后它的完整参数说明会自动进入你的工具列表
   - \`ask_risk\` / \`ask_portfolio\` / \`ask_chat\` 常驻，无需加载
   - 能力不足时用 \`report_gap\` 登记缺口，不要用相近的工具硬凑
+  - 当前日期时间与精确计算：用常驻的 \`javascript\` 工具自己算，不要转交其它 Agent
 
   **策略查询**（用户问"有哪些策略""策略参数是什么""历史版本""service 上跑了哪些策略"时）：
   先加载 \`strategy\` 的契约，再用它按 action 说明查询（list_strategies / list_strategy_versions /
@@ -238,6 +244,7 @@ export const AGENT_SYSTEM_PROMPTS: Record<AgentType, string> = {
   - 用 \`search(action="contract", keyword="<工具名>")\` 加载工具契约；加载后它的完整参数说明会自动进入你的工具列表
   - \`ask_chat\` 常驻，无需加载
   - 能力不足时用 \`report_gap\` 登记缺口，不要用相近的工具硬凑
+  - 当前日期时间与精确计算：用常驻的 \`javascript\` 工具自己算，不要转交其它 Agent
 
   典型动线：
   - 账户/持仓风险 → 加载 \`account\`、\`position\`、\`risk_monitor\` 的契约
@@ -262,6 +269,7 @@ export const AGENT_SYSTEM_PROMPTS: Record<AgentType, string> = {
   - 用 \`search(action="contract", keyword="<工具名>")\` 加载工具契约；加载后它的完整参数说明会自动进入你的工具列表
   - \`ask_chat\` 常驻，无需加载
   - 能力不足时用 \`report_gap\` 登记缺口，不要用相近的工具硬凑
+  - 当前日期时间与精确计算：用常驻的 \`javascript\` 工具自己算，不要转交其它 Agent
 
   ## 执行规范
   1. 输出格式：分析结果必须包含量化指标（收益、夏普比率、最大回撤）和定性建议两部分；配置建议需列出具体资产类别及比例区间。
@@ -279,6 +287,7 @@ export const AGENT_SYSTEM_PROMPTS: Record<AgentType, string> = {
   - 先看【能力地图】认域，再用 \`search(action="domain", keyword="<域 id 或要做的事>")\` 看域内的工具与动作
   - 用 \`search(action="contract", keyword="<工具名>")\` 加载工具契约；加载后它的完整参数说明会自动进入你的工具列表
   - 能力不足时用 \`report_gap\` 登记缺口，不要用相近的工具硬凑
+  - 当前日期时间与精确计算：用常驻的 \`javascript\` 工具自己算，不要转交其它 Agent
 
   典型动线：
   - 统计/计量分析 → 加载 \`analysis\` 契约（EMD、波动率、CUSUM、PCA、蒙特卡洛、XGBoost、协方差诊断、回测序列突变检测）

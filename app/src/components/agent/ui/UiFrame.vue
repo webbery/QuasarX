@@ -8,9 +8,6 @@
         <span v-if="spec.subtitle" class="ui-frame__subtitle">{{ spec.subtitle }}</span>
         <span class="grow"></span>
 
-        <span v-if="resolving" class="ui-frame__busy">
-          <i class="fas fa-spinner fa-spin"></i> 加载中
-        </span>
         <span v-if="resolveError" class="ui-frame__error" :data-tooltip="resolveError">
           <i class="fas fa-circle-exclamation"></i>
         </span>
@@ -108,7 +105,6 @@ import { isTerminalEvent, matchesBinding, normalizeStatusPayload } from '@/lib/u
 import { registerBindingStop } from '@/lib/ui/bindingRegistry'
 import type { UiBinding, UiReducer } from '@/lib/ui/protocol'
 import { applyAuthHeader } from '@/lib/tools/common/auth'
-import { getResolver } from '@/lib/charts/resolvers'
 import { exportCsv, exportPng } from '@/lib/charts/export'
 import { useChatStore } from '@/stores/chatStore'
 import type { UiControlDef, UiSpec } from '@/lib/charts/types'
@@ -155,7 +151,6 @@ const controls = computed<UiControlDef[]>(
   () => resolverControls.value ?? staticControls.value,
 )
 
-const resolving = ref(false)
 const resolveError = ref('')
 
 /* ---------- 高度与密度 ---------- */
@@ -271,7 +266,9 @@ function startBinding() {
   bindingStopped = false
 
   if (binding.kind === 'poll') {
-    void startPolling(binding, reducer)
+    // 进度轮询只在对话进行中：重开旧会话时不要替历史任务继续打服务端
+    // 会话已中止时不启动：中止信号只在那一次变化时触发，后挂载的卡片收不到
+    if (chatStore.isLoading && !chatStore.runAborted) void startPolling(binding, reducer)
     return
   }
   if (binding.kind !== 'sse') return
@@ -309,6 +306,27 @@ function startBinding() {
 const POLL_DEFAULT_INTERVAL = 3000
 const POLL_DEFAULT_TIMEOUT = 300_000
 const POLL_REQUEST_TIMEOUT = 10_000
+
+/**
+ * 停止进度轮询。
+ * reason 非空时补一句说明：对话结束/中止后卡片还停在「运行中」，
+ * 用户会以为下载卡住了。
+ */
+function stopPolling(reason?: string) {
+  if (pollTimer) {
+    clearTimeout(pollTimer)
+    pollTimer = null
+  }
+  // 在途请求也要停：它回来后会把定时器重新挂上
+  pollAbort?.abort()
+  pollAbort = null
+  // 作废在途 tick，它回来时不再排下一轮
+  pollGeneration++
+  if (reason && (data.value as { status?: unknown }).status === 'running') {
+    data.value = { ...data.value, detail: reason }
+    persistData()
+  }
+}
 
 /** 轮询服务端状态接口；载荷归一后走同一个 reducer */
 async function startPolling(
@@ -481,6 +499,18 @@ onUnmounted(() => {
   stopBinding()
 })
 
+/** 对话结束或被中止：停止进度轮询（下载在服务端继续，可事后用 list_tables 核对） */
+watch(
+  [() => chatStore.isLoading, () => chatStore.runAborted],
+  ([loading, aborted], [wasLoading]) => {
+    if (aborted) {
+      stopPolling('对话已中止，已停止跟踪进度')
+    } else if (wasLoading && !loading) {
+      stopPolling('对话已结束，已停止跟踪进度')
+    }
+  },
+)
+
 /* ---------- 导出 ---------- */
 
 const bodyRef = ref<HTMLElement | null>(null)
@@ -527,36 +557,6 @@ const dirty = computed(() => {
 
 async function onControlChange(payload: { key: string; value: unknown }) {
   params.value = { ...params.value, [payload.key]: payload.value }
-
-  const ctrl = controls.value.find((c) => c.key === payload.key)
-  // 呈现层参数：视图自己重算即可
-  if (!ctrl || ctrl.layer !== 'data') return
-
-  // 数据层参数：回源换 data
-  await resolveData()
-}
-
-/** 调用 resolver 回源 */
-async function resolveData() {
-  const resolverId = typeDef.value?.resolver
-  if (!resolverId) return
-  const resolver = getResolver(resolverId)
-  if (!resolver) {
-    resolveError.value = `未注册的 resolver：${resolverId}`
-    return
-  }
-
-  resolving.value = true
-  resolveError.value = ''
-  try {
-    const out = await resolver(params.value)
-    data.value = out.data
-    if (out.controls) resolverControls.value = out.controls
-  } catch (e) {
-    resolveError.value = e instanceof Error ? e.message : String(e)
-  } finally {
-    resolving.value = false
-  }
 }
 
 function resetParams() {

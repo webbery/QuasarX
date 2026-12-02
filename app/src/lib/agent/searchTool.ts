@@ -20,11 +20,18 @@
 import { tool } from "@langchain/core/tools"
 import type { StructuredToolInterface } from "@langchain/core/tools"
 import { z } from "zod"
-import { tokenizeQuery, type ToolCatalog, type ToolCatalogEntry } from "./toolCatalog"
+import {
+  FIELD_LABEL,
+  tokenizeQuerySegments,
+  type ToolCatalog,
+  type ToolCatalogEntry,
+  type ToolCatalogMatch,
+} from "./toolCatalog"
 import {
   capabilityOwner,
   domainsForAgent,
   effectiveTools,
+  transferRoute,
   type CapabilityDomain,
 } from "./capabilityMap"
 import type { AgentType } from "./types"
@@ -43,20 +50,34 @@ export interface SearchToolDeps {
    * 否则 strategy Agent 搜「风控」会拿到一个它启用了也没用的结果。
    */
   residentToolNames?: string[]
+  /** 已经绑定在手上的工具名（常驻工具，加载契约时不必再说明） */
+  boundToolNames?: string[]
   /** 启用回调：把工具加入本次 agent run 的绑定集合 */
   onEnable: (name: string) => void
 }
 
-/** 转交工具 → 领域关键词（用于检索结果里的「直接转交」提示） */
-const TRANSFER_HINTS: Array<{ name: string; label: string; aliases: string[] }> = [
-  { name: "ask_risk", label: "Risk Agent：风控、止损、敞口、保证金", aliases: ["风控", "风险", "止损", "敞口", "保证金", "VaR"] },
-  { name: "ask_portfolio", label: "Portfolio Agent：组合收益、资产配置、调仓", aliases: ["组合", "资产配置", "调仓", "再平衡"] },
-  { name: "ask_strategy", label: "Strategy Agent：策略创建、回测、策略图", aliases: ["策略", "回测", "策略图", "信号", "持仓策略"] },
-  { name: "ask_chat", label: "Chat Agent：知识问答、联网搜索、时间", aliases: ["知识", "问答", "联网", "新闻", "时间", "日期"] },
+/**
+ * 转交工具 → 领域关键词（用于检索结果里的「直接转交」提示）
+ *
+ * domains 是该转交覆盖的能力域：当前 Agent 已经拥有其中全部域时不再提示转交。
+ */
+const TRANSFER_HINTS: Array<{ name: string; label: string; aliases: string[]; domains: string[] }> = [
+  { name: "ask_risk", label: "Risk Agent：风控、止损、敞口、保证金", aliases: ["风控", "风险", "止损", "敞口", "保证金", "VaR"], domains: ["risk_monitoring"] },
+  { name: "ask_portfolio", label: "Portfolio Agent：组合收益、资产配置、调仓", aliases: ["组合", "资产配置", "调仓", "再平衡"], domains: ["position_holdings"] },
+  { name: "ask_strategy", label: "Strategy Agent：策略创建、回测、行情与数据查询", aliases: ["策略", "回测", "策略图", "信号", "持仓策略", "行情", "数据下载", "下载数据"], domains: ["strategy_backtest", "market_data"] },
+  { name: "ask_chat", label: "Chat Agent：知识问答、联网搜索", aliases: ["知识", "问答", "联网", "新闻"], domains: ["knowledge_web"] },
 ]
 
 /** 检索结果里最多显示几个候选 */
 const MAX_RESULTS = 6
+/** 检索结果里最多显示几个域外能力 */
+const MAX_OUTSIDE = 3
+/** 域外能力的最低分（低于它基本是噪音） */
+const OUTSIDE_MIN_SCORE = 20
+/** 域外能力相对于最高分的门槛 */
+const OUTSIDE_RATIO = 0.25
+/** 域外能力至少要有一个「实打实」的关键词命中（名称/别名/操作），只有描述命中不算 */
+const OUTSIDE_STRONG_SCORE = 25
 /** 检索结果里每个工具最多列几个 action */
 const MAX_ACTIONS = 8
 /** search 结果里最多显示几个技能 */
@@ -81,11 +102,11 @@ async function loadSkills(): Promise<SkillInfo[] | null> {
  * 技能检索
  *
  * 旧实现是整串 includes —— Agent 传「蒙特卡洛 风险」这种多词短语必然零命中。
- * 这里复用工具目录的分词器，任一 token 命中即收录。
+ * 这里复用工具目录的分词器，核心关键词权重高于派生碎片。
  */
 function matchSkills(skills: SkillInfo[], query: string) {
-  const segments = tokenizeQuery(query)
-  if (!segments.length) return []
+  const { phrases, fragments } = tokenizeQuerySegments(query)
+  if (!phrases.length && !fragments.length) return []
 
   const results: Array<{ skill: SkillInfo; score: number; matched: string[] }> = []
   for (const skill of skills) {
@@ -95,17 +116,19 @@ function matchSkills(skills: SkillInfo[], query: string) {
 
     let score = 0
     const matched = new Set<string>()
-    for (const seg of segments) {
-      if (name.includes(seg)) {
-        score += 40
-        matched.add(seg)
-      } else if (keywords.some((k) => k.includes(seg))) {
-        score += 30
-        matched.add(seg)
-      } else if (desc.includes(seg)) {
-        score += 15
-        matched.add(seg)
-      }
+    const hit = (seg: string, weight: number) => {
+      score += weight
+      matched.add(seg)
+    }
+    for (const seg of phrases) {
+      if (name.includes(seg)) hit(seg, 40)
+      else if (keywords.some((k) => k.includes(seg))) hit(seg, 30)
+      else if (desc.includes(seg)) hit(seg, 15)
+    }
+    for (const seg of fragments) {
+      if (name.includes(seg)) hit(seg, 14)
+      else if (keywords.some((k) => k.includes(seg))) hit(seg, 10)
+      else if (desc.includes(seg)) hit(seg, 5)
     }
     if (score > 0) results.push({ skill, score, matched: [...matched] })
   }
@@ -120,14 +143,21 @@ function matchSkills(skills: SkillInfo[], query: string) {
  * 命中的是常驻 ask_xxx 时，直接告诉模型「这类问题交给对应 Agent」，
  * 比让它反复 enable 一个不在白名单里的工具更省事。
  */
-function matchTransferHints(query: string, resident: Set<string>): string[] {
+function matchTransferHints(
+  query: string,
+  resident: Set<string>,
+  ownedDomains: Set<string>,
+): string[] {
   if (!resident.size) return []
-  const segments = tokenizeQuery(query)
+  const { phrases, fragments } = tokenizeQuerySegments(query)
+  const segments = [...phrases, ...fragments]
   if (!segments.length) return []
 
   const hits: string[] = []
   for (const hint of TRANSFER_HINTS) {
     if (!resident.has(hint.name)) continue
+    // 当前 Agent 自己就拥有这个主题：不用转交
+    if (hint.domains.length && hint.domains.every((d) => ownedDomains.has(d))) continue
     const matched = segments.some((seg) =>
       hint.aliases.some((a) => a.toLowerCase().includes(seg) || seg.includes(a.toLowerCase())),
     )
@@ -136,12 +166,21 @@ function matchTransferHints(query: string, resident: Set<string>): string[] {
   return hits
 }
 
-/** 一条工具的紧凑展示：名称 + 摘要 + 命中原因 + 与命中相关的 action */
-function formatEntry(entry: ToolCatalogEntry, matched?: string[], matchedActions?: string[]): string {
+/** 一条工具的紧凑展示：名称 + 摘要 + 命中关键词与分数 + 与命中相关的 action */
+function formatEntry(
+  entry: ToolCatalogEntry,
+  match?: ToolCatalogMatch,
+  matchedActions?: string[],
+  extra?: string,
+): string {
   const parts = [`- **${entry.name}** — ${entry.summary || "(无描述)"}`]
 
   const hints: string[] = []
-  if (matched?.length) hints.push(`命中：${matched.slice(0, 4).join("、")}`)
+  const coreHits = (match?.hits ?? []).filter((h) => h.core).slice(0, 4)
+  if (coreHits.length) {
+    const text = coreHits.map((h) => `${h.keyword}（${FIELD_LABEL[h.field]} +${h.score}）`).join("、")
+    hints.push(`命中：${text}`)
+  }
 
   // 优先展示与查询相关的 action，其次按声明顺序
   let actions = entry.actions
@@ -154,6 +193,7 @@ function formatEntry(entry: ToolCatalogEntry, matched?: string[], matchedActions
     const suffix = actions.length > shown.length ? ` 等 ${actions.length} 个` : ""
     hints.push(`操作：${shown.join(", ")}${suffix}`)
   }
+  if (extra) hints.push(extra)
   if (hints.length) parts.push(`  （${hints.join("；")}）`)
 
   return parts.join("\n")
@@ -167,25 +207,36 @@ function matchDomain(query: string, domains: CapabilityDomain[]): CapabilityDoma
   const exact = domains.find((d) => d.id.toLowerCase() === q)
   if (exact) return exact
 
-  const segments = tokenizeQuery(query)
-  let best: { domain: CapabilityDomain; score: number } | undefined
-  for (const d of domains) {
-    const hay = [d.id, d.title, d.scenarios, ...(d.keywords ?? [])].join(" ").toLowerCase()
-    let score = 0
-    for (const seg of segments) {
-      if (d.id.toLowerCase().includes(seg)) score += 40
-      else if (hay.includes(seg)) score += 18
+  const { phrases, fragments } = tokenizeQuerySegments(query)
+  const scan = (
+    segments: string[],
+    idWeight: number,
+    hayWeight: number,
+  ): { domain: CapabilityDomain; score: number } | undefined => {
+    let found: { domain: CapabilityDomain; score: number } | undefined
+    for (const d of domains) {
+      const hay = [d.id, d.title, d.scenarios, ...(d.keywords ?? [])].join(" ").toLowerCase()
+      let score = 0
+      for (const seg of segments) {
+        if (d.id.toLowerCase().includes(seg)) score += idWeight
+        else if (hay.includes(seg)) score += hayWeight
+      }
+      if (score > 0 && (!found || score > found.score)) found = { domain: d, score }
     }
-    if (score > 0 && (!best || score > best.score)) best = { domain: d, score }
+    return found
   }
-  return best?.domain
+
+  return (scan(phrases, 40, 18) ?? scan(fragments, 20, 6))?.domain
 }
 
 export function createSearchTool(deps: SearchToolDeps): StructuredToolInterface {
-  const { catalog, allowedTools, agentType, residentToolNames = [], onEnable } = deps
+  const { catalog, allowedTools, agentType, residentToolNames = [], boundToolNames = [], onEnable } = deps
   const allowed = new Set(allowedTools)
   const resident = new Set(residentToolNames)
+  const bound = new Set(boundToolNames)
   const domains = domainsForAgent(agentType).filter((d) => effectiveTools(agentType, d, allowed).length > 0)
+  /** 当前 Agent 已拥有的能力域（转交提示要避开自己能做的事） */
+  const ownedDomains = new Set(domains.map((d) => d.id))
 
   /** 域卡片：域内工具 + 各自的动作清单（不含 JSON Schema） */
   function formatDomain(domain: CapabilityDomain): string {
@@ -204,11 +255,37 @@ export function createSearchTool(deps: SearchToolDeps): StructuredToolInterface 
       const actions = entry.actions.length ? ` → ${entry.actions.slice(0, MAX_ACTIONS).join(", ")}` : ""
       lines.push(`- ${name}${actions}`)
     }
-    const gaps = (domain.notCovered ?? []).filter((nc) => !nc.routeTo)
+    const gaps = domain.notCovered ?? []
     if (gaps.length) {
-      lines.push(`不覆盖：${gaps.map((g) => g.topic).join("；")}（这类需求用 report_gap 登记）`)
+      const text = gaps
+        .map((g) => (g.routeTo ? `${g.topic}（转交 ${g.routeTo} Agent）` : `${g.topic}（用 report_gap 登记）`))
+        .join("；")
+      lines.push(`不覆盖：${text}`)
     }
     return lines.join("\n")
+  }
+
+  /**
+   * 转交说明：这个能力归谁管、用哪个工具转交
+   *
+   * 只说「用对应的 ask_xxx」模型无从下手 —— 必须给出工具真名。
+   */
+  function routeHint(toolName: string): string {
+    const owner = capabilityOwner(toolName)
+    if (!owner.domains.length) {
+      return "系统没有这个能力 —— 用 report_gap 登记缺口，不要用相近工具硬凑"
+    }
+    const domainsText = owner.domains.map((d) => d.id).join("、")
+    const targets = owner.owners.filter((t) => t !== agentType)
+    if (!targets.length) return `属于 ${domainsText} 域`
+    return targets
+      .map((target) => {
+        const route = transferRoute(target, agentType, resident)
+        return route.reachable
+          ? `${domainsText} 域 · ${target} Agent 负责 → 用 \`${route.askTool}\` 转交`
+          : `${domainsText} 域 · ${target} Agent 负责 → 本 Agent 没有 \`ask_${target}\` 转交工具，让 Supervisor 重新路由或用 report_gap 登记`
+      })
+      .join("；")
   }
 
   /** 越权提示：这个工具归谁管 */
@@ -218,10 +295,7 @@ export function createSearchTool(deps: SearchToolDeps): StructuredToolInterface 
       return `「${toolName}」不在系统的任何能力域内 —— 系统没有这个能力，不要用相近工具硬凑。`
     }
     const domainsText = owner.domains.map((d) => d.id).join("、")
-    if (owner.routeTo) {
-      return `「${toolName}」属于 ${domainsText} 域，不在当前 Agent 的能力域内 —— 用 \`ask_${owner.routeTo}\` 转交给 ${owner.routeTo} Agent。`
-    }
-    return `「${toolName}」属于 ${domainsText} 域，不在当前 Agent 的能力域内。`
+    return `「${toolName}」属于 ${domainsText} 域，不在当前 Agent 的能力域内 —— ${routeHint(toolName)}。`
   }
 
   return tool(
@@ -265,17 +339,19 @@ export function createSearchTool(deps: SearchToolDeps): StructuredToolInterface 
             return [
               `工具目录里没有「${name}」。`,
               `本 Agent 可用的工具：${available.join(", ")}。`,
+              resident.size ? `常驻转交工具：${[...resident].join(", ")}（转交给对应 Agent 处理）。` : "",
               `先 search(action="domain") 找到对应能力域，或换用正确的工具名。`,
-            ].join("\n")
+            ].filter(Boolean).join("\n")
           }
 
           if (!allowed.has(name)) {
             return [
-              `「${name}」不在当前 Agent 的能力域内。`,
               ownershipHint(name),
               ``,
               `本 Agent 可用的能力域：${domains.map((d) => d.id).join(", ")}。`,
-              `如果这属于别的 Agent 的职责，用对应的 ask_xxx 转交工具。`,
+              resident.size
+                ? `常驻转交工具：${[...resident].join(", ")}（转交给对应 Agent 处理）。`
+                : `如果这属于别的 Agent 的职责，用对应的 ask_xxx 转交工具。`,
             ].join("\n")
           }
 
@@ -286,8 +362,11 @@ export function createSearchTool(deps: SearchToolDeps): StructuredToolInterface 
           const desc = entry.description.length > MAX_CONTRACT_CHARS
             ? `${entry.description.slice(0, MAX_CONTRACT_CHARS)}…（已截断，完整行为以工具校验为准）`
             : entry.description
+          const head = bound.has(name)
+            ? `**${entry.name}** 常驻在手上，下一轮即可直接调用（无需加载契约）。`
+            : `已加载 **${entry.name}** 的契约，下一轮即可直接调用。`
           return [
-            `已加载 **${entry.name}** 的契约，下一轮即可直接调用。`,
+            head,
             actions,
             ``,
             desc,
@@ -301,38 +380,64 @@ export function createSearchTool(deps: SearchToolDeps): StructuredToolInterface 
             return '错误：search 需要 keyword 参数。多个关键词用空格分隔，例如 keyword="行情 下载"。'
           }
 
-          const matches = catalog.search(keyword, MAX_RESULTS, allowed)
-          const hints = matchTransferHints(keyword, resident)
+          const scoped = catalog.searchScoped(keyword, MAX_RESULTS, allowed)
+          const matches = scoped.inside
+          // 域外能力：只留与最相关那条同一量级、且有实打实命中的，避免一堆弱命中刷屏
+          const topOutside = scoped.outside[0]?.score ?? 0
+          const outside = scoped.outside
+            .filter(
+              (m) =>
+                m.score >= Math.max(OUTSIDE_MIN_SCORE, topOutside * OUTSIDE_RATIO) &&
+                m.hits.some((h) => h.score >= OUTSIDE_STRONG_SCORE),
+            )
+            .slice(0, MAX_OUTSIDE)
+          const hints = matchTransferHints(keyword, resident, ownedDomains)
           const skills = await loadSkills()
           const skillMatches = skills ? matchSkills(skills, keyword) : []
 
-          if (matches.length === 0 && skillMatches.length === 0 && hints.length === 0) {
+          if (matches.length === 0 && outside.length === 0 && skillMatches.length === 0 && hints.length === 0) {
             const available = catalog.list().filter((e) => allowed.has(e.name)).map((e) => e.name)
             return [
               `未找到与「${keyword}」相关的能力。`,
               ``,
               `本 Agent 可用的工具（${available.length} 个）：${available.join(", ")}`,
               `本 Agent 可用的能力域：${domains.map((d) => d.id).join(", ")}`,
+              resident.size ? `常驻转交工具：${[...resident].join(", ")}。` : "",
               `可以换个说法再搜，或改用 search(action="domain") 从能力域切入。`,
-              `如果确实没有这个能力，用 report_gap 登记缺口。`,
-            ].join("\n")
+              `如果确实没有这个能力，用 report_gap 登记缺口，不要用相近工具硬凑。`,
+            ].filter(Boolean).join("\n")
           }
 
-          const lines: string[] = [`【能力检索】「${keyword}」命中 ${matches.length} 个工具${skillMatches.length ? `、${skillMatches.length} 个技能` : ""}`]
+          const lines: string[] = [
+            `【能力检索】「${keyword}」命中 ${matches.length} 个工具` +
+              `${outside.length ? `、${outside.length} 个域外能力` : ""}` +
+              `${skillMatches.length ? `、${skillMatches.length} 个技能` : ""}`,
+          ]
 
           if (matches.length) {
-            lines.push("", "**工具**")
+            lines.push("", "**工具**（本 Agent 可加载）")
             for (const m of matches) {
               const hitActions = m.entry.actions.filter((a) =>
                 m.matched.some((seg) => a.toLowerCase().includes(seg.toLowerCase())),
               )
-              lines.push(formatEntry(m.entry, m.matched, hitActions))
+              lines.push(formatEntry(m.entry, m, hitActions))
             }
             lines.push(
               "",
               '下一步：对选中的工具调用 search(action="contract", keyword="<工具名>") 加载契约。',
               "加载后它的完整参数说明会自动出现在你的工具列表里，直接调用即可。",
             )
+          }
+
+          if (outside.length) {
+            lines.push("", "**域外能力**（本 Agent 不能直接调用，按下面的转交方式交给负责的 Agent）")
+            for (const m of outside) {
+              const hitActions = m.entry.actions.filter((a) =>
+                m.matched.some((seg) => a.toLowerCase().includes(seg.toLowerCase())),
+              )
+              lines.push(formatEntry(m.entry, m, hitActions, routeHint(m.entry.name)))
+            }
+            lines.push("", "不要用相近工具硬凑：要么按上面的转交方式处理，要么用 report_gap 登记缺口。")
           }
 
           if (hints.length) {
@@ -376,6 +481,13 @@ export function createSearchTool(deps: SearchToolDeps): StructuredToolInterface 
             lines.push(`  工具：${tools.join(", ")}`)
           }
 
+          if (resident.size) {
+            lines.push("", "**常驻转交工具**（直接调用，不用加载）")
+            for (const name of resident) {
+              lines.push(`- ${name}`)
+            }
+          }
+
           const skills = await loadSkills()
           if (skills?.length) {
             lines.push("", `**技能**（${skills.length} 个）`)
@@ -406,7 +518,9 @@ export function createSearchTool(deps: SearchToolDeps): StructuredToolInterface 
         '5) action="list" —— 列出本 Agent 可用的全部能力域与技能。\n' +
         "\n可用能力域：market_data 行情与基础数据、strategy_backtest 策略与回测、quant_analytics 统计与计量分析、" +
         "option_derivatives 期权与衍生品、risk_monitoring 风控指标、account_funds 账户资金、position_holdings 持仓、" +
-        "order_history 订单流水、knowledge_web 知识库与联网、render_ui 图表与交互展示、script_exec 脚本执行（计算/时间/系统信息）。" +
+        "order_history 订单流水、knowledge_web 知识库与联网、render_ui 图表与交互展示、script_exec 脚本执行（计算/时间/系统信息）。\n" +
+        "检索结果里带「域外能力」的条目本 Agent 不能直接调用，按它给出的转交工具交给负责的 Agent；" +
+        "能力确实缺失时用 report_gap 登记，不要用相近工具或外网接口硬凑。\n" +
         "\n注意：直接调用尚未加载契约的工具会被拒绝并要求先加载。",
       schema: z.object({
         action: z.enum(["domain", "contract", "enable", "search", "read", "list"]).describe("操作类型：domain 取能力域 / contract 加载工具契约（enable 是它的旧别名）/ search 模糊检索 / read 读技能 / list 列全部"),

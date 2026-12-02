@@ -16,7 +16,7 @@ import { AIMessage, HumanMessage, SystemMessage, ToolMessage } from "@langchain/
 import { createLLM, getAgentConfig, type AgentConfig } from ".";
 
 import { GraphState, GraphStateType, AgentType, RouterDecision, AGENT_SYSTEM_PROMPTS, UsageReporter, MemoryRuntime } from "./types";
-import { createAgentNode } from "./agents";
+import { createAgentNode, stripToolCalls } from "./agents";
 import { internalTools, INTERNAL_TOOL_AGENT_MAP } from "./internalTools";
 import { AgentEvent } from "./types";
 
@@ -113,9 +113,13 @@ async function supervisorNode(
   const systemPrompt = AGENT_SYSTEM_PROMPTS.supervisor;
 
   // 如果这是第一轮对话，添加用户输入
-  const historyMessages = messages.filter(
-    (m) => m instanceof HumanMessage || m instanceof AIMessage,
-  );
+  // 转交消息带 tool_calls，拼历史前剥掉
+  const historyMessages = messages
+    .filter(
+      (m): m is HumanMessage | AIMessage =>
+        m instanceof HumanMessage || m instanceof AIMessage,
+    )
+    .map((m) => stripToolCalls(m, "[转交]"));
 
   // 记忆上下文：由渲染进程注入，null 或空白表示本轮不注入
   const memoryContext = state.memoryContext;

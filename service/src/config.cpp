@@ -105,7 +105,9 @@ const nlohmann::json& ServerConfig::GetStopLoss(int id) {
         if (item["id"] == id)
             return item;
     }
-    return nullptr;
+    // 未找到时返回静态 null, 避免引用临时对象导致悬垂
+    static const nlohmann::json kNotFound;
+    return kNotFound;
 }
 
 bool ServerConfig::HasDefault() {

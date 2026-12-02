@@ -17,6 +17,7 @@
 import { tool } from "@langchain/core/tools"
 import { z } from "zod"
 import { applyAuthHeader, getAuthToken } from "./common/auth"
+import { checkDateRangeArg, normalizeSymbolListArg } from "./common/args"
 import { buildChartFromResult } from "./backtest"
 import { detectAnomalies, type TimeSeries } from "@/lib/chartData"
 import { useHistoryStore } from "@/stores/history"
@@ -131,6 +132,32 @@ export const analysisTool = tool(
 
     if (!LOCAL_ACTIONS.has(action) && !getAuthToken()) {
       return "错误：未登录或 token 已过期。请先在登录界面完成登录。"
+    }
+
+    // 行情类 action 的标的与日期先归一/校验，格式错当场回，不丢给服务端
+    const SYMBOL_ACTIONS = new Set([
+      "signal_emd",
+      "volatility",
+      "cusum",
+      "pca",
+      "monte_carlo",
+    ])
+    if (SYMBOL_ACTIONS.has(action)) {
+      if (params.symbols) {
+        const list = normalizeSymbolListArg(params.symbols)
+        if (!list.ok) return list.error
+        if (action === "monte_carlo" && list.value.values.length !== 1) {
+          return `错误：monte_carlo 一次只支持 1 个标的（收到 ${list.value.values.length} 个）。多标的请分开调用`
+        }
+        params.symbols = list.value.text
+      }
+      const dateErr = checkDateRangeArg(
+        params.start_date,
+        params.end_date,
+        "start_date",
+        "end_date",
+      )
+      if (dateErr) return dateErr
     }
 
     const axios = LOCAL_ACTIONS.has(action) ? null : await getAxios()

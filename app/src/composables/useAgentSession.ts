@@ -246,6 +246,7 @@ export function useAgentSession() {
 
     loading.value = true
     chatStore.isLoading = true
+    chatStore.runAborted = false
     events.value = []
     lastError.value = null
     lastErrorType.value = 'unknown'
@@ -438,13 +439,13 @@ export function useAgentSession() {
     })
   }
 
-  /**
-   * 中止当前正在进行的请求
-   */
+  /** 中止当前正在进行的请求 */
   function abort() {
     if (abortController.value) {
       abortController.value.abort()
       abortController.value = null
+      // 通知 UI 产物停止轮询
+      chatStore.runAborted = true
     }
     stopAllBindings()
   }

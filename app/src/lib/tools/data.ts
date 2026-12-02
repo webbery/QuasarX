@@ -12,6 +12,12 @@
 import { tool } from "@langchain/core/tools"
 import { z } from "zod"
 import { applyAuthHeader, getAuthToken } from "./common/auth"
+import {
+  checkDateRangeArg,
+  checkQuoteTableArg,
+  normalizeSymbolArg,
+  normalizeSymbolListArg,
+} from "./common/args"
 import { makeArtifact, type ToolArtifactResult } from "@/lib/agent/artifacts"
 import { UI_SPEC_VERSION, type UiSpec } from "@/lib/ui/protocol"
 
@@ -154,15 +160,22 @@ export const dataTool = tool(
           const { table, symbol, start, end, limit } = params
           if (!table || !symbol) return "错误：query_quote 需要 table 和 symbol 参数"
 
+          const tableErr = checkQuoteTableArg(table)
+          if (tableErr) return tableErr
+          const sym = normalizeSymbolArg(symbol)
+          if (!sym.ok) return sym.error
+          const dateErr = checkDateRangeArg(start, end)
+          if (dateErr) return dateErr
+
           const res = await axios.get(`${BASE_URL}/quote`, {
-            params: { table, symbol, start, end, limit: limit ?? 20 },
+            params: { table, symbol: sym.value, start, end, limit: limit ?? 20 },
           })
           const data = res.data
           if (!data?.data || data.data.length === 0) {
-            return `标的 ${symbol} 在 ${table} 中无数据。`
+            return `标的 ${sym.value} 在 ${table} 中无数据。`
           }
 
-          const header = `**${symbol}** (${table}) — ${data.count ?? data.data.length} 条记录`
+          const header = `**${sym.value}** (${table}) — ${data.count ?? data.data.length} 条记录`
           const rows = truncateRows(data.data, 15, formatQuoteBar)
           return `${header}\n${rows}`
         }
@@ -171,8 +184,14 @@ export const dataTool = tool(
           const { symbols, freq, start, end, wait_ms } = params
           if (!symbols) return "错误：download_quote 需要 symbols 参数（逗号分隔的标的代码）"
 
+          const list = normalizeSymbolListArg(symbols)
+          if (!list.ok) return list.error
+          const dateErr = checkDateRangeArg(start, end)
+          if (dateErr) return dateErr
+
+          const symbolText = list.value.text
           const res = await axios.post(`${BASE_URL}/quote`, {
-            symbols,
+            symbols: symbolText,
             freq: freq ?? "daily",
             ...(start ? { start } : {}),
             ...(end ? { end } : {}),
@@ -184,7 +203,7 @@ export const dataTool = tool(
           const total = (data.stock_count ?? 0) + (data.etf_count ?? 0)
           const skipped: string[] = Array.isArray(data.skipped_symbols) ? data.skipped_symbols : []
 
-          const lines = [`**行情下载已触发** — 标的: ${symbols}，频率: ${freqLabel}`]
+          const lines = [`**行情下载已触发** — 标的: ${symbolText}，频率: ${freqLabel}`]
           lines.push(`  - 股票 → ${data.table_stock}: ${data.stock_count ?? 0} 个标的`)
           lines.push(`  - ETF → ${data.table_etf}: ${data.etf_count ?? 0} 个标的`)
           if (skipped.length > 0) {
@@ -230,7 +249,7 @@ export const dataTool = tool(
           const spec: UiSpec = {
             version: UI_SPEC_VERSION,
             type: "progress",
-            title: `行情下载 · ${symbols}`,
+            title: `行情下载 · ${symbolText}`,
             subtitle: `${freqLabel} · ${total} 个标的`,
             params: {},
             data: {
@@ -271,7 +290,19 @@ export const dataTool = tool(
 
         case "delete_quote": {
           const { table, symbol } = params
-          const target = table ? (symbol ? `${table}/${symbol}` : table) : "所有行情数据"
+          let normalizedSymbol = symbol
+          if (table) {
+            const tableErr = checkQuoteTableArg(table)
+            if (tableErr) return tableErr
+          }
+          if (symbol) {
+            const sym = normalizeSymbolArg(symbol)
+            if (!sym.ok) return sym.error
+            normalizedSymbol = sym.value
+          }
+          const target = table
+            ? (normalizedSymbol ? `${table}/${normalizedSymbol}` : table)
+            : "所有行情数据"
 
           // 删除不可逆：产出待确认动作，用户点确认后才真删
           const artifact = makeArtifact(
@@ -284,7 +315,7 @@ export const dataTool = tool(
                   id: "confirm-delete-quote",
                   kind: "data_manager.delete_quote",
                   label: "确认删除",
-                  params: { table, symbol },
+                  params: { table, symbol: normalizedSymbol },
                   destructive: true,
                   confirm: {
                     title: `确认删除行情数据「${target}」？`,
@@ -309,27 +340,39 @@ export const dataTool = tool(
           const { table, symbol, data: rows, adj } = params
           if (!table || !symbol || !rows) return "错误：import_quote 需要 table、symbol、data 参数"
 
+          const tableErr = checkQuoteTableArg(table)
+          if (tableErr) return tableErr
+          const sym = normalizeSymbolArg(symbol)
+          if (!sym.ok) return sym.error
+
           const res = await axios.post(`${BASE_URL}/quote/data`, {
-            action: "import", table, symbol, data: rows, adj: adj ?? "hfq",
+            action: "import", table, symbol: sym.value, data: rows, adj: adj ?? "hfq",
           })
-          return `导入完成：${table}/${symbol}，${res.data?.imported_rows ?? rows.length} 行。`
+          return `导入完成：${table}/${sym.value}，${res.data?.imported_rows ?? rows.length} 行。`
         }
 
         case "export_quote": {
           const { table, symbol, start, end, format: fmt } = params
           if (!table || !symbol) return "错误：export_quote 需要 table 和 symbol 参数"
 
+          const tableErr = checkQuoteTableArg(table)
+          if (tableErr) return tableErr
+          const sym = normalizeSymbolArg(symbol)
+          if (!sym.ok) return sym.error
+          const dateErr = checkDateRangeArg(start, end)
+          if (dateErr) return dateErr
+
           const res = await axios.post(`${BASE_URL}/quote/data`, {
-            action: "export", table, symbol,
+            action: "export", table, symbol: sym.value,
             ...(start ? { start_time: start } : {}),
             ...(end ? { end_time: end } : {}),
             format: fmt ?? "csv",
           })
           if (fmt === "json") {
             const data = res.data?.data
-            return `**导出 ${table}/${symbol}**（JSON）\n${JSON.stringify(data, null, 2).slice(0, 3000)}`
+            return `**导出 ${table}/${sym.value}**（JSON）\n${JSON.stringify(data, null, 2).slice(0, 3000)}`
           }
-          return `**导出 ${table}/${symbol}**（CSV）\n${String(res.data?.data ?? res.data?.message ?? "").slice(0, 3000)}`
+          return `**导出 ${table}/${sym.value}**（CSV）\n${String(res.data?.data ?? res.data?.message ?? "").slice(0, 3000)}`
         }
 
         // ========== 财务数据 ==========
@@ -350,10 +393,19 @@ export const dataTool = tool(
           const { category, code, start, end, limit } = params
           if (!category) return "错误：query_finance 需要 category 参数"
 
+          let financeCode = code
+          if (code) {
+            const sym = normalizeSymbolArg(code, "code")
+            if (!sym.ok) return sym.error
+            financeCode = sym.value
+          }
+          const dateErr = checkDateRangeArg(start, end)
+          if (dateErr) return dateErr
+
           const res = await axios.get(`${BASE_URL}/finance`, {
             params: {
               category,
-              ...(code ? { code } : {}),
+              ...(financeCode ? { code: financeCode } : {}),
               ...(start ? { start } : {}),
               ...(end ? { end } : {}),
               limit: limit ?? 20,
@@ -361,10 +413,10 @@ export const dataTool = tool(
           })
           const data = res.data
           if (!data?.data || data.data.length === 0) {
-            return `类别 ${category}${code ? `/${code}` : ""} 无数据。`
+            return `类别 ${category}${financeCode ? `/${financeCode}` : ""} 无数据。`
           }
 
-          const header = `**财务数据** — ${category}${code ? `/${code}` : ""}，${data.count ?? data.data.length} 条`
+          const header = `**财务数据** — ${category}${financeCode ? `/${financeCode}` : ""}，${data.count ?? data.data.length} 条`
           const rows = data.data.slice(0, 10).map((row: any) => {
             const entries = Object.entries(row).slice(0, 8)
               .map(([k, v]) => `${k}: ${typeof v === "number" ? v.toFixed(4) : v}`)
@@ -379,19 +431,26 @@ export const dataTool = tool(
           const { code, category, start, end } = params
           if (!code) return "错误：download_finance 需要 code 参数"
 
+          const sym = normalizeSymbolArg(code, "code")
+          if (!sym.ok) return sym.error
+          const dateErr = checkDateRangeArg(start, end)
+          if (dateErr) return dateErr
+
           const res = await axios.post(`${BASE_URL}/finance`, {
-            code,
+            code: sym.value,
             category: category ?? "all",
             ...(start ? { start } : {}),
             ...(end ? { end } : {}),
           })
-          return `**财务数据下载已触发** — 标的: ${code}，类别: ${category ?? "all"}。\n${res.data?.status ?? ""}`
+          return `**财务数据下载已触发** — 标的: ${sym.value}，类别: ${category ?? "all"}。\n${res.data?.status ?? ""}`
         }
 
         case "delete_finance": {
           const { code, category } = params
           if (!code) return "错误：delete_finance 需要 code 参数"
-          const target = `${code}${category ? `/${category}` : ""}`
+          const sym = normalizeSymbolArg(code, "code")
+          if (!sym.ok) return sym.error
+          const target = `${sym.value}${category ? `/${category}` : ""}`
 
           // 删除不可逆：产出待确认动作，用户点确认后才真删
           const artifact = makeArtifact(
@@ -404,7 +463,7 @@ export const dataTool = tool(
                   id: "confirm-delete-finance",
                   kind: "data_manager.delete_finance",
                   label: "确认删除",
-                  params: { code, category },
+                  params: { code: sym.value, category },
                   destructive: true,
                   confirm: {
                     title: `确认删除财务数据「${target}」？`,
@@ -445,43 +504,29 @@ export const dataTool = tool(
           const { symbol } = params
           if (!symbol) return "错误：query_stock_detail 需要 symbol 参数"
 
-          const res = await axios.get(`${BASE_URL}/stocks/detail`, { params: { id: symbol } })
+          const sym = normalizeSymbolArg(symbol)
+          if (!sym.ok) return sym.error
+
+          const res = await axios.get(`${BASE_URL}/stocks/detail`, { params: { id: sym.value } })
           const d = res.data
-          return `**${symbol} 实时信息**\n  价格: ${d.price ?? "N/A"}  成交量: ${d.volume ?? "N/A"}`
-        }
-
-        case "query_stock_verbose": {
-          const { symbol } = params
-          if (!symbol) return "错误：query_stock_verbose 需要 symbol 参数"
-
-          const res = await axios.get(`${BASE_URL}/stocks/verbose`, { params: { id: symbol } })
-          const d = res.data
-          const lines = [`**${symbol} 详细信息**`]
-
-          const fields: [string, string][] = [
-            ["名称", d.name], ["行业", d.industry], ["地区", d.region],
-            ["主营业务", d.main_business], ["总股本", d.total_capital],
-            ["流通股本", d.float_capital], ["市盈率", d.pe_ratio],
-            ["市净率", d.pb_ratio], ["每股收益", d.eps],
-          ]
-          for (const [label, val] of fields) {
-            if (val !== undefined && val !== null) lines.push(`  ${label}: ${val}`)
-          }
-          return lines.join("\n")
+          return `**${sym.value} 实时信息**\n  价格: ${d.price ?? "N/A"}  成交量: ${d.volume ?? "N/A"}`
         }
 
         case "query_index": {
           const { symbol } = params
           if (!symbol) return "错误：query_index 需要 symbol 参数（如 SH000001,SH000300）"
 
-          const res = await axios.get(`${BASE_URL}/index/quote`, { params: { id: symbol } })
+          const sym = normalizeSymbolArg(symbol)
+          if (!sym.ok) return sym.error
+
+          const res = await axios.get(`${BASE_URL}/index/quote`, { params: { id: sym.value } })
           const d = res.data
           if (Array.isArray(d)) {
             return d.map((item: any) =>
-              `**${item.name ?? item.code ?? symbol}**  价格: ${item.price}  涨跌: ${item.change ?? "N/A"}`
+              `**${item.name ?? item.code ?? sym.value}**  价格: ${item.price}  涨跌: ${item.change ?? "N/A"}`
             ).join("\n")
           }
-          return `**指数 ${symbol}**\n  价格: ${d.price ?? "N/A"}  涨跌: ${d.change ?? "N/A"}`
+          return `**指数 ${sym.value}**\n  价格: ${d.price ?? "N/A"}  涨跌: ${d.change ?? "N/A"}`
         }
 
         case "query_future": {
@@ -518,6 +563,9 @@ export const dataTool = tool(
           const { code, start, end } = params
           if (!code) return "错误：query_option_history 需要 code 参数（期权合约代码）"
 
+          const dateErr = checkDateRangeArg(start, end)
+          if (dateErr) return dateErr
+
           const res = await axios.get(`${BASE_URL}/option/history`, {
             params: {
               id: code,
@@ -542,7 +590,7 @@ export const dataTool = tool(
         }
 
         case "query_option_data": {
-          const { code, start, end } = params
+          const { code } = params
           if (!code) return "错误：query_option_data 需要 code 参数（期权合约代码）"
 
           const res = await axios.get(`${BASE_URL}/option/data`, {
@@ -559,7 +607,6 @@ export const dataTool = tool(
           if (d.expiry ?? d.maturity_date) lines.push(`  到期日: ${d.expiry ?? d.maturity_date}`)
           if (d.is_call !== undefined) lines.push(`  类型: ${d.is_call ? "Call" : "Put"}`)
           if (d.implied_volatility !== undefined) lines.push(`  隐含波动率: ${(d.implied_volatility * 100).toFixed(2)}%`)
-          if (start || end) lines.push(`  时间范围: ${start ?? "..."} ~ ${end ?? "..."}`)
           return lines.join("\n")
         }
 
@@ -629,26 +676,30 @@ export const dataTool = tool(
       '- delete_quote / delete_finance：删除。必须走写操作前置规则',
       '',
       '## 参数一致性',
-      '- 单标的用 symbol（query_quote）；多标的用 symbols（download_quote）；不可混用',
+      '- 标的写法：sh.600549 / 600549 / 600549.SH 均可（内部会归一成 sh.600549）',
+      '- 单标的用 symbol（query_quote / export_quote 等）；多标的用 symbols（download_quote）；不可混用',
+      '- export_quote 一次只导一个标的；要多个就分多次调用',
+      '- 日期一律 YYYY-MM-DD；start 不可晚于 end',
       '- freq 仅对 download_quote 有效，取值 daily/5m/15m/30m/60m',
       '- query_quote 的频率由 table 名决定（stock_1d / etf_5m），不要传 freq',
+      '- table 只认 stock_* / etf_* + 频率，如 stock_1d、etf_5m',
       '',
       '## EXAMPLES',
-      '- “查茅台最近K线” → list_tables（table 未知时）→ query_quote(table=..., symbol=sh.600519)',
+      '- “查茅台最近K线” → list_tables（table 未知时）→ query_quote(table=stock_1d, symbol=sh.600519)',
       '- “茅台现在多少钱” → query_stock_detail(symbol=sh.600519)',
-      '- “下载沪深300成分股日线” → download_quote(symbols="...", freq=daily)',
-      '- “把行情表导出” → 先确认 table → export_quote',
+      '- “下载 600549 和 000657 的日线” → download_quote(symbols="600549,000657", freq=daily)',
+      '- “把 600549 的日线导出成 CSV” → export_quote(table=stock_1d, symbol=sh.600549, format=csv)',
       '- “检验茅台收益率平稳性” → NOT this tool → 时间序列计量分析工具',
     ].join('\n'),
     schema: z.object({
       action: z.enum([
         "list_tables","query_quote","download_quote","job_status","delete_quote","import_quote","export_quote",
         "list_finance","query_finance","download_finance","delete_finance",
-        "query_stock_info","query_stock_detail","query_stock_verbose",
+        "query_stock_info","query_stock_detail",
         "query_index","query_future","query_option_simple","query_option_history","query_option_data",
       ]).describe("操作类型"),
       table: z.string().optional().describe("行情表名，如 stock_1d / etf_5m；未知时先调 list_tables"),
-      symbol: z.string().optional().describe("单标的代码，如 sh.600000（行情）或 SH000001（指数）"),
+      symbol: z.string().optional().describe("单标的代码，如 sh.600549 / 600549 / 600549.SH"),
       symbols: z.string().optional().describe("多标的代码，逗号分隔（仅 download_quote 使用）"),
       job_id: z.union([z.number(), z.string()]).optional()
         .describe("任务号（download_quote 返回；job_status 用）"),
@@ -661,7 +712,7 @@ export const dataTool = tool(
       category: z.enum(["all","profit","operation","growth","balance","cashflow","dupont"]).optional()
         .describe("财务类别：query_finance 需明确指定；download_finance 缺省为 all"),
       code: z.string().optional()
-        .describe("代码：财务标的代码（如 600519.SH）或期权合约代码（如 10004487.SH）"),
+        .describe("代码：财务标的代码（如 600519.SH / sh.600519）或期权合约代码（如 10004487.SH）"),
       format: z.enum(["csv","json"]).optional().describe("导出格式（仅 export_quote，默认 csv）"),
       adj: z.enum(["hfq","none"]).optional().describe("复权类型（仅 import_quote，默认 hfq）"),
       data: z.array(z.string()).optional().describe("CSV 行数据（仅 import_quote 使用）"),

@@ -9,6 +9,11 @@
 import { tool } from "@langchain/core/tools"
 import { z } from "zod"
 import { applyAuthHeader, getAuthToken } from "./common/auth"
+import {
+  checkDateRangeArg,
+  checkQuoteTableArg,
+  normalizeSymbolArg,
+} from "./common/args"
 
 const BASE_URL = "/v0"
 
@@ -130,14 +135,21 @@ export const performanceTool = tool(
         }
 
         case "compute_symbol_metrics": {
-          const { symbol, start_date, end_date, freq, table } = params
+          const { symbol, start_date, end_date, table } = params
           if (!symbol) return "错误：compute_symbol_metrics 需要 symbol 参数"
+
+          const sym = normalizeSymbolArg(symbol)
+          if (!sym.ok) return sym.error
+          const tableErr = checkQuoteTableArg(table ?? "stock_1d")
+          if (tableErr) return tableErr
+          const dateErr = checkDateRangeArg(start_date, end_date, "start_date", "end_date")
+          if (dateErr) return dateErr
 
           // 拉取历史行情
           const res = await axios.get(`${BASE_URL}/quote`, {
             params: {
               table: table ?? "stock_1d",
-              symbol,
+              symbol: sym.value,
               ...(start_date ? { start: start_date } : {}),
               ...(end_date ? { end: end_date } : {}),
               limit: 5000,
@@ -145,10 +157,10 @@ export const performanceTool = tool(
           })
 
           const data = res.data?.data ?? []
-          if (data.length < 2) return `${symbol} 数据不足（${data.length} 条），无法计算指标`
+          if (data.length < 2) return `${sym.value} 数据不足（${data.length} 条），无法计算指标`
 
           const prices = extractPrices(data)
-          if (prices.length < 2) return `${symbol} 价格数据缺失，无法计算指标`
+          if (prices.length < 2) return `${sym.value} 价格数据缺失，无法计算指标`
 
           const dates = extractDates(data)
           const firstDate = dates[0]
@@ -169,8 +181,8 @@ export const performanceTool = tool(
           const totalReturn = (prices[prices.length - 1] - prices[0]) / prices[0]
 
           const lines = [
-            `**${symbol} 绩效指标** — ${days} 个交易日 (${firstDate} → ${lastDate})`,
-            `  频率: ${freq ?? "daily"}`,
+            `**${sym.value} 绩效指标** — ${days} 个交易日 (${firstDate} → ${lastDate})`,
+            `  表: ${table ?? "stock_1d"}`,
             `  价格区间: ${formatNumber(prices[0], 2)} → ${formatNumber(prices[prices.length - 1], 2)}（总收益 ${(totalReturn * 100).toFixed(2)}%）`,
             ``,
             `  **Sharpe Ratio**（年化）: ${formatNumber(sharpe)}`,
@@ -213,11 +225,10 @@ export const performanceTool = tool(
       '',
       '## ACTION 选择规则',
       '- query_strategy_performance：需 strategy（策略名或 ID）。返回该策略全部绩效字段（百分比字段自动格式化为 %）',
-      '- compute_symbol_metrics：需 symbol；start_date/end_date 可选；table 默认 stock_1d；freq 默认 daily。返回 Sharpe/年化波动率/MaxDD/胜率/总收益/样本数',
+      '- compute_symbol_metrics：需 symbol；start_date/end_date 可选；table 默认 stock_1d（频率由表名决定）。返回 Sharpe/年化波动率/MaxDD/胜率/总收益/样本数',
       '',
       '## 前置依赖提示',
       '- compute_symbol_metrics 依赖本地行情表（默认 stock_1d）。若返回“数据不足”，应先确认表存在或先用数据管理工具下载',
-      '- freq 与 table 应匹配：freq=daily 对应日线表，freq=5m 对应 5 分钟表',
       '',
       '## EXAMPLES',
       '- “茅台最近一年的绩效” → compute_symbol_metrics(symbol="sh.600519", start_date="2024-01-01")',
@@ -228,11 +239,10 @@ export const performanceTool = tool(
     schema: z.object({
       action: z.enum(["query_strategy_performance", "compute_symbol_metrics"]).describe("操作类型"),
       strategy: z.union([z.string(), z.number()]).optional().describe("策略名或 ID（query_strategy_performance）"),
-      table: z.string().optional().describe("行情表名（compute_symbol_metrics，默认 stock_1d）"),
-      symbol: z.string().optional().describe("标的代码（compute_symbol_metrics，如 sh.600000）"),
+      table: z.string().optional().describe("行情表名（compute_symbol_metrics，默认 stock_1d；频率由表名决定）"),
+      symbol: z.string().optional().describe("标的代码（compute_symbol_metrics，如 sh.600519 / 600519 / 600519.SH）"),
       start_date: z.string().optional().describe("起始日期 YYYY-MM-DD（compute_symbol_metrics）"),
       end_date: z.string().optional().describe("结束日期 YYYY-MM-DD（compute_symbol_metrics）"),
-      freq: z.string().optional().describe("数据频率: daily/5m/15m/30m/60m（默认 daily）"),
     }),
   }
 )

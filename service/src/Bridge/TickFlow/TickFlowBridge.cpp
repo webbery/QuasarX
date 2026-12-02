@@ -254,11 +254,12 @@ void TickFlowBridge::refreshAdjFactor(symbol_t sym) {
 // 成交量口径标定：TickFlow 的 snapshot volume 是「手」，库里（BaoStock）是「股」。
 // 用 turnover/(volume*close) 这个无量纲比值与历史近端的同一比值对比来判定，不写死系数：
 // 比值与历史一致 → 已经是股；比值是历史的 100 倍 → 源是手，写入前 ×100。
-int64_t TickFlowBridge::calibrateVolumeScale(symbol_t sym, int64_t volume,
-                                             double turnover, double close) {
+// 返回：**归一化后的成交量（股）**，不是倍数。调用方直接当 volume 用。
+int64_t TickFlowBridge::normalizeVolume(symbol_t sym, int64_t volume,
+                                        double turnover, double close) {
     // 无成交（停牌）/无成交额/无价格：无从标定，保持原值
     if (volume <= 0 || turnover <= 0 || close <= 0) {
-        return 1;
+        return volume;
     }
 
     const String today = ToString(DateOnly(Now()), "%Y-%m-%d");
@@ -267,7 +268,7 @@ int64_t TickFlowBridge::calibrateVolumeScale(symbol_t sym, int64_t volume,
         auto it = _volumeScaleCache.find(sym);
         if (it != _volumeScaleCache.end() && it->second._date == today &&
             (it->second._decided || it->second._attempts >= 7)) {
-            return static_cast<int64_t>(it->second._scale);
+            return volume * static_cast<int64_t>(it->second._scale);
         }
     }
 
@@ -288,6 +289,7 @@ int64_t TickFlowBridge::calibrateVolumeScale(symbol_t sym, int64_t volume,
         }
     }
 
+    int64_t result = volume * static_cast<int64_t>(scale);
     {
         std::lock_guard<std::mutex> lock(_volumeScaleMtx);
         auto& st = _volumeScaleCache[sym];
@@ -295,24 +297,32 @@ int64_t TickFlowBridge::calibrateVolumeScale(symbol_t sym, int64_t volume,
         st._scale = scale;
         st._decided = decided;
         if (decided) {
-            INFO("[TickFlow] calibrateVolumeScale: {} 成交量口径标定：源比值={:.4f} vs 历史基准={:.4f} "
-                 "→ 源是「%s」，写入前 ×{}（历史样本 {} 根）",
-                 get_symbol(sym), r_new, r_hist, scale == 100 ? "手" : "股", scale, recent._samples);
+            INFO("[TickFlow] normalizeVolume: {} 成交量口径标定：源比值={:.4f} vs 历史基准={:.4f} "
+                 "→ 源是「{}」，×{}，volume {} → {}（历史样本 {} 根）",
+                 get_symbol(sym), r_new, r_hist, scale == 100 ? "手" : "股", scale,
+                 volume, result, recent._samples);
         } else {
+            // 判定不清（源既不像股也不像手）：不硬猜倍数，改用成交额反推
+            // volume = turnover / (r_hist * close)（r_hist ≈ VWAP/收盘价），
+            // 至少保证量级与历史同源；两者都不可用时才保留原值。
+            if (r_hist > 0 && close > 0) {
+                result = static_cast<int64_t>(turnover / (r_hist * close));
+            }
             if (st._attempts < 7) {
                 ++st._attempts;
             }
             if (!st._warned) {
                 st._warned = true;
-                WARN("[TickFlow] calibrateVolumeScale: {} 成交量口径判定不清"
+                WARN("[TickFlow] normalizeVolume: {} 成交量口径判定不清"
                      "（源 volume={} turnover={:.2f} close={:.4f} → 比值={:.4f}，"
-                     "历史基准={:.4f}，历史样本 {} 根）—— 保持原值写入，"
-                     "该 bar 的成交量可能与历史不是同一口径",
-                     get_symbol(sym), volume, turnover, close, r_new, r_hist, recent._samples);
+                     "历史基准={:.4f}，历史样本 {} 根）—— 改用成交额反推 volume={}，"
+                     "该 bar 的成交量精度可能略低于其他 bar",
+                     get_symbol(sym), volume, turnover, close, r_new, r_hist,
+                     recent._samples, result);
             }
         }
     }
-    return static_cast<int64_t>(scale);
+    return result;
 }
 
 double TickFlowBridge::getAdjFactor(symbol_t sym) const {
@@ -974,8 +984,9 @@ void TickFlowBridge::ParseResponse(const String& response) {
             // 成交量口径归一化：TickFlow 的 volume 是「手」，库里（BaoStock）是「股」。
             // 在入口统一一次，日线落库与分钟线聚合（KBarBuilder）共用同一口径。
             const int64_t rawVolume = item.value<int64_t>("volume", 0);
-            const int64_t volume = calibrateVolumeScale(quote._symbol, rawVolume,
-                                                        rawAmount, quote._close);
+            // 返回的是归一化后的成交量（股），可直接当 volume 用
+            const int64_t volume = normalizeVolume(quote._symbol, rawVolume,
+                                                   rawAmount, quote._close);
             quote._volume = static_cast<uint64_t>(volume);
 
             // 涨跌停价：未知，填 0

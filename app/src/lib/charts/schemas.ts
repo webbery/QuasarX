@@ -91,6 +91,15 @@ export const timeSeriesSchema = z
     message: '需要 cols 或 panels 至少一个',
     path: ['cols'],
   })
+  .refine(
+    (v) => {
+      const lenOk = (cols: typeof v.cols, xLen: number) =>
+        (cols ?? []).every((c) => (c.x ? c.x.length : xLen) === c.v.length)
+      if (!lenOk(v.cols, v.x.length)) return false
+      return (v.panels ?? []).every((p) => lenOk(p.cols, p.x?.length ?? v.x.length))
+    },
+    { message: '每列的 v 长度必须与 x 相同（列自带 x 时与自带 x 相同）', path: ['cols'] },
+  )
 
 export const TIME_SERIES_DESCRIPTION =
   '{ x: number[], cols: [{ n: 列名, v: number[], u?: 单位, tone?: good|bad|neutral, ' +
@@ -105,12 +114,17 @@ export const TIME_SERIES_DESCRIPTION =
  * histogram
  * ========================================================================== */
 
-export const histogramSchema = z.object({
-  bins: z.array(z.number()).describe('分箱边界，长度 = counts.length + 1'),
-  counts: z.array(z.number()).describe('每个箱的计数'),
-  x_label: z.string().optional(),
-  y_label: z.string().optional(),
-})
+export const histogramSchema = z
+  .object({
+    bins: z.array(z.number()).describe('分箱边界，长度 = counts.length + 1'),
+    counts: z.array(z.number()).describe('每个箱的计数'),
+    x_label: z.string().optional(),
+    y_label: z.string().optional(),
+  })
+  .refine((v) => v.bins.length === v.counts.length + 1, {
+    message: 'bins 长度必须是 counts 长度 + 1（N 个箱需要 N+1 个边界）',
+    path: ['bins'],
+  })
 
 export const HISTOGRAM_DESCRIPTION = '{ bins: number[]（箱边界）, counts: number[]（每箱计数） }'
 
@@ -118,14 +132,23 @@ export const HISTOGRAM_DESCRIPTION = '{ bins: number[]（箱边界）, counts: n
  * matrix
  * ========================================================================== */
 
-export const matrixSchema = z.object({
-  rows: z.array(z.string()).describe('行标签'),
-  cols: z.array(z.string()).describe('列标签'),
-  values: z.array(z.array(z.number())).describe('二维数值，行列与标签一一对应'),
-  x_label: z.string().optional(),
-  y_label: z.string().optional(),
-  diverging: z.boolean().optional().describe('是否用红-绿双向色阶（相关性矩阵用 true）'),
-})
+export const matrixSchema = z
+  .object({
+    rows: z.array(z.string()).describe('行标签'),
+    cols: z.array(z.string()).describe('列标签'),
+    values: z.array(z.array(z.number())).describe('二维数值，行列与标签一一对应'),
+    x_label: z.string().optional(),
+    y_label: z.string().optional(),
+    diverging: z.boolean().optional().describe('是否用红-绿双向色阶（相关性矩阵用 true）'),
+  })
+  .refine((v) => v.values.length === v.rows.length, {
+    message: 'values 的行数必须等于 rows 的长度',
+    path: ['values'],
+  })
+  .refine((v) => v.values.every((row) => row.length === v.cols.length), {
+    message: 'values 每行的长度必须等于 cols 的长度',
+    path: ['values'],
+  })
 
 export const MATRIX_DESCRIPTION =
   '{ rows: string[], cols: string[], values: number[][]（二维数值）, diverging?: boolean }'

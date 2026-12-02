@@ -14,7 +14,6 @@
  *   lib/ui/registry.ts      类型注册表
  *   lib/charts/shapes.ts    图表类数据形状（列式、表格列、指标条目）
  *   lib/charts/schemas.ts   各类型的 zod 约束（= 工具约束）
- *   lib/charts/resolvers.ts 领域数据源（回测/行情/蒙特卡洛）
  *
  * 设计文档：app/docs/ui-protocol.md
  */
@@ -60,11 +59,7 @@ export type UiTypeId = KnownUiTypeId | (string & {})
  * ========================================================================== */
 
 /**
- * 参数控件定义。
- *
- * `layer` 决定这个参数改什么：
- * - `view` —— 呈现层，客户端直接重算，不回源
- * - `data` —— 数据层，改了要触发 resolver 回源换 data
+ * 参数控件定义（呈现层参数，客户端直接重算，不回源）。
  */
 export interface UiControlDef {
   /** 参数 key（对应 UiSpec.params 的键） */
@@ -72,14 +67,13 @@ export interface UiControlDef {
   /** 显示名 */
   label: string
   kind: 'slider' | 'select' | 'toggle' | 'number'
-  layer: 'view' | 'data'
   /** slider / number 的范围 */
   min?: number
   max?: number
   step?: number
   /** slider 的单位后缀 */
   suffix?: string
-  /** select 候选项 —— 由工具/resolver 生成，不让 LLM 现场编 */
+  /** select 候选项 */
   options?: Array<{ value: string; label: string }>
   /** 默认值 */
   default?: unknown
@@ -107,9 +101,6 @@ export interface UiStopCondition {
  *
  * match 的字段必须是「产物创建时已确定」的值。反例：回测的 run_id 由后端在
  * 请求处理中生成，调用方拿不到（POST 是阻塞的），所以只能按 strategy 名匹配。
- *
- * 注：resolver 型绑定暂仍由类型级声明（UiTypeDefinition.resolver），
- * 等 sse 这条跑通、确认实例级覆盖确有必要再迁移，避免同一件事两套写法。
  */
 export type UiBinding =
   /** 一次性快照（默认；不写 binding 等价于此） */
@@ -263,8 +254,8 @@ export interface UiSpec {
  * 类型定义
  * ========================================================================== */
 
-/** 数据来源：LLM 直接给 / 系统 resolver 取 / 服务端流式推 */
-export type UiIntake = 'llm' | 'resolver' | 'stream'
+/** 数据来源：LLM 直接给 / 服务端流式推 */
+export type UiIntake = 'llm' | 'stream'
 
 /**
  * 一个 UI 类型的完整声明。
@@ -276,6 +267,8 @@ export interface UiTypeDefinition {
   id: UiTypeId
   /** 显示名 */
   label: string
+  /** 一句话说明这类界面画什么、适合什么场景 */
+  summary?: string
   icon?: string
   /** 输入约束（zod schema） */
   schema: z.ZodTypeAny
@@ -286,13 +279,11 @@ export interface UiTypeDefinition {
   /**
    * 渲染组件。
    *
-   * 契约（schema / controls / resolver）与组件分开注册：
+   * 契约（schema / controls）与组件分开注册：
    * 工具层只需要契约，不需要把 .vue 拉进 LLM 调用链；
    * 组件由 UI 层在注册时补上。
    */
   component?: Component | null
-  /** 数据层 resolver id —— 数据层控件变更时回源 */
-  resolver?: string
   /** 默认参数 */
   defaults?: Record<string, unknown>
   /** 是否支持紧凑形态（对接双密度） */
@@ -313,23 +304,3 @@ export interface UiTypeDefinition {
   /** 实时事件的合并语义（配合 UiSpec.binding 使用） */
   reducer?: UiReducer
 }
-
-/* ============================================================================
- * Resolver
- * ========================================================================== */
-
-/** resolver 的产出 */
-export interface ResolverOutput {
-  /** 新的数据（替换 UiSpec.data） */
-  data: Record<string, unknown>
-  /** 可回传新的控件定义 —— 例如把标的列表填进 select 候选项 */
-  controls?: UiControlDef[]
-}
-
-/**
- * 数据层 resolver。
- *
- * resolver 是**代码**，不是 LLM 编的 JSON —— 与「动作参数由工具生成」同一原则。
- * LLM 只影响 `params`，实际取数逻辑固定在这里。
- */
-export type UiResolver = (args: Record<string, unknown>) => Promise<ResolverOutput>

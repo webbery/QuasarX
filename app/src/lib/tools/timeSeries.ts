@@ -14,6 +14,7 @@
 import { tool } from "@langchain/core/tools"
 import { z } from "zod"
 import { applyAuthHeader, getAuthToken } from "./common/auth"
+import { checkDateRangeArg, normalizeSymbolListArg } from "./common/args"
 
 const BASE_URL = "/v0"
 
@@ -83,6 +84,21 @@ export const timeSeriesTool = tool(
     if (!params.symbols && !params.series?.length) {
       return "错误：需要数据源。二选一：symbols（如 \"sh.600000,sh.600036\"，可配 field）或 series（二维数组）"
     }
+    if (params.symbols && params.series?.length) {
+      return "错误：symbols 与 series 只能二选一（symbols 从本地行情取数，series 直接用给定数组）"
+    }
+    if (params.symbols) {
+      const list = normalizeSymbolListArg(params.symbols)
+      if (!list.ok) return list.error
+      params.symbols = list.value.text
+    }
+    const dateErr = checkDateRangeArg(
+      params.start_date,
+      params.end_date,
+      "start_date",
+      "end_date",
+    )
+    if (dateErr) return dateErr
 
     const axios = await getAxios()
 

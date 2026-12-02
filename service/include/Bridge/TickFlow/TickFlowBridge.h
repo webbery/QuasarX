@@ -112,7 +112,8 @@ private:
 
     // 成交量口径标定：返回写入前的缩放系数（1 = 已是股，100 = 源是手），
     // 判定不清时返回 1 并打 WARN
-    int64_t calibrateVolumeScale(symbol_t sym, int64_t volume, double turnover, double close);
+    // 返回归一化后的成交量（股），不是倍数
+    int64_t normalizeVolume(symbol_t sym, int64_t volume, double turnover, double close);
 
 private:
     String _api_key;

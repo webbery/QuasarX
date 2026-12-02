@@ -14,6 +14,7 @@ import { z } from "zod"
 import { createStrategyNode, getAllNodes, getNode, searchNodes } from "../nodes"
 import { useHistoryStore } from "@/stores/history"
 import { applyAuthHeader } from "./common/auth"
+import { checkDateRangeArg } from "./common/args"
 import { makeArtifact, type ArtifactAction, type PatchOp, type ToolArtifactResult } from "@/lib/agent/artifacts"
 
 // === 策略图 CRUD（使用 historyStore 管理）===
@@ -1602,6 +1603,9 @@ export const strategyTool = tool(
       case "query_strategy_logs": {
         const { name, start, end, limit } = params
         if (!name) return "错误：query_strategy_logs 需要提供 name 参数（策略 ID）"
+
+        const dateErr = checkDateRangeArg(start, end)
+        if (dateErr) return dateErr
 
         const axios = await import('axios')
         applyAuthHeader(axios.default)

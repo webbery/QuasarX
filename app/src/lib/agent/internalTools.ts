@@ -23,7 +23,7 @@ export const askChatTool = tool(
   },
   {
     name: "ask_chat",
-    description: "请求 Chat Agent 进行一般性问答，包括知识检索、网络搜索、日期时间查询等。当需要通用知识时使用此工具。",
+    description: "请求 Chat Agent 进行一般性问答，包括知识库检索、网络搜索等。需要通用知识时使用此工具。",
     schema: z.object({
       query: z.string().describe("要问 Chat Agent 的问题"),
     }),
@@ -37,7 +37,7 @@ export const askStrategyTool = tool(
   },
   {
     name: "ask_strategy",
-    description: "请求 Strategy Agent 处理策略相关任务。当需要创建策略、执行回测、分析策略表现，或查询策略列表、策略参数、历史版本、远程 service 策略时使用此工具。",
+    description: "请求 Strategy Agent 处理策略与行情数据相关任务。当需要创建策略、执行回测、分析策略表现，查询策略列表/策略参数/历史版本/远程 service 策略，或下载查询行情与财务数据时使用此工具。",
     schema: z.object({
       query: z.string().describe("要问 Strategy Agent 的问题"),
     }),

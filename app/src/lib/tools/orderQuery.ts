@@ -10,6 +10,7 @@
 import { tool } from "@langchain/core/tools"
 import { z } from "zod"
 import { applyAuthHeader, getAuthToken } from "./common/auth"
+import { normalizeSymbolArg } from "./common/args"
 
 const BASE_URL = "/v0"
 
@@ -38,16 +39,22 @@ export const orderQueryTool = tool(
 
         case "query_position": {
           const { id } = params
+          let positionSymbol: string | undefined
+          if (id !== undefined && id !== "") {
+            const sym = normalizeSymbolArg(id, "id")
+            if (!sym.ok) return sym.error
+            positionSymbol = sym.value
+          }
           const res = await axios.get(`${BASE_URL}/position`, {
-            params: id ? { id } : {},
+            params: positionSymbol ? { id: positionSymbol } : {},
           })
           const data = res.data
           const positions = Array.isArray(data) ? data : (data?.positions ?? data?.items ?? [])
           if (positions.length === 0) {
-            return id ? `标的 ${id} 无持仓` : "当前无持仓"
+            return positionSymbol ? `标的 ${positionSymbol} 无持仓` : "当前无持仓"
           }
 
-          const lines = [`**当前持仓**${id ? ` — 标的 ${id}` : ""}（共 ${positions.length} 条）`]
+          const lines = [`**当前持仓**${positionSymbol ? ` — 标的 ${positionSymbol}` : ""}（共 ${positions.length} 条）`]
           for (const p of positions.slice(0, 30)) {
             const fields: [string, string][] = []
             if (p.symbol !== undefined || p.id !== undefined) fields.push(["代码", String(p.symbol ?? p.id)])

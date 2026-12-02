@@ -35,6 +35,8 @@ export interface CapabilityDomain {
   limits: string[]
   /** 该域涉及的工具（真实 Tool name，与 src/lib/tools/*.ts 的 name 字段一致） */
   tools: string[]
+  /** 负责该域的 Agent：域外的能力要转交给它 */
+  owner: AgentType
   /** 明确不覆盖的主题。routeTo 有值表示该转交给谁；缺省表示系统整体没有这个能力 */
   notCovered?: Array<{ topic: string; routeTo?: AgentType }>
   /** 前置条件：不满足时工具应返回 precondition_failed */
@@ -64,6 +66,7 @@ export const CAPABILITY_DOMAINS: CapabilityDomain[] = [
       "要等下载完成：用 job_status 查任务号，或给 download_quote 传 wait_ms；不要用脚本 sleep 等待",
     ],
     tools: ["data_manager", "quote"],
+    owner: "strategy",
     mutations: ["data_manager.delete_quote", "data_manager.delete_finance"],
     notCovered: [
       { topic: "实盘下单 / 委托报单" },
@@ -82,6 +85,7 @@ export const CAPABILITY_DOMAINS: CapabilityDomain[] = [
       "回测是分钟级异步任务，先推进度卡再等待",
     ],
     tools: ["strategy", "backtest"],
+    owner: "strategy",
     mutations: ["strategy.update_strategy", "strategy.delete_strategy"],
     notCovered: [{ topic: "策略部署到实盘 service", routeTo: "strategy" }],
     keywords: ["策略", "回测", "策略图", "节点", "参数", "版本", "绩效"],
@@ -97,6 +101,7 @@ export const CAPABILITY_DOMAINS: CapabilityDomain[] = [
       "所有指标必须来自工具返回，不得插值或估算",
     ],
     tools: ["analysis", "time_series", "performance"],
+    owner: "analysis",
     requires: ["本地已有行情数据或回测结果"],
     notCovered: [{ topic: "模型训练与实盘预测", routeTo: "strategy" }],
     keywords: ["协整", "单位根", "ADF", "KPSS", "平稳性", "迹检验", "最大特征值", "Johansen", "波动率", "突变", "变点", "CUSUM", "EMD", "PCA", "蒙特卡洛", "配对交易", "半衰期", "夏普", "回撤"],
@@ -111,6 +116,7 @@ export const CAPABILITY_DOMAINS: CapabilityDomain[] = [
       "不做撮合与行权",
     ],
     tools: ["option_pricing"],
+    owner: "analysis",
     notCovered: [{ topic: "期权实盘交易" }],
     keywords: ["期权", "定价", "希腊", "隐波", "IV", "波动率曲面", "Delta", "Gamma", "组合收益", "盈亏平衡"],
   },
@@ -120,6 +126,7 @@ export const CAPABILITY_DOMAINS: CapabilityDomain[] = [
     scenarios: "账户风险敞口、止损线、单日限额、断路器状态、VaR/CVaR 等风控指标",
     limits: ["只评估不执行：不改仓位、不下单、不改风控配置"],
     tools: ["risk_monitor"],
+    owner: "risk",
     notCovered: [{ topic: "修改风控配置", routeTo: "risk" }],
     keywords: ["风控", "风险", "止损", "敞口", "断路器", "VaR", "CVaR", "限额"],
   },
@@ -129,6 +136,7 @@ export const CAPABILITY_DOMAINS: CapabilityDomain[] = [
     scenarios: "账户权益、可用资金、杠杆倍数、保证金占用",
     limits: ["只读：不能充值、调仓或调整保证金"],
     tools: ["account"],
+    owner: "risk",
     keywords: ["账户", "资金", "权益", "杠杆", "保证金"],
   },
   {
@@ -137,6 +145,7 @@ export const CAPABILITY_DOMAINS: CapabilityDomain[] = [
     scenarios: "持仓明细、持仓集中度、仓位结构",
     limits: ["只读：调仓属于策略域，本域只做现状描述"],
     tools: ["position"],
+    owner: "portfolio",
     requires: ["用户提供的持仓数据，或已连接的账户"],
     keywords: ["持仓", "仓位", "集中度", "头寸"],
   },
@@ -146,6 +155,7 @@ export const CAPABILITY_DOMAINS: CapabilityDomain[] = [
     scenarios: "订单查询、成交记录、资金流水",
     limits: ["只读：系统不提供下单通道"],
     tools: ["order_query"],
+    owner: "chat",
     keywords: ["订单", "成交", "流水", "交易查询"],
   },
   {
@@ -158,6 +168,7 @@ export const CAPABILITY_DOMAINS: CapabilityDomain[] = [
       "当前日期时间用 script_exec 域里的 javascript 工具（new Date()），不要编造",
     ],
     tools: ["knowledge", "web_search"],
+    owner: "chat",
     keywords: ["知识库", "文档", "联网", "搜索", "新闻"],
   },
   {
@@ -171,6 +182,7 @@ export const CAPABILITY_DOMAINS: CapabilityDomain[] = [
       "可调控件的取值范围与选项同样来自 builder 定义，不自造区间",
     ],
     tools: ["ui"],
+    owner: "chat",
     keywords: ["图表", "画图", "可视化", "曲线", "热力图", "表格", "指标卡", "进度", "滑动条", "输入框", "控件"],
   },
   {
@@ -186,6 +198,7 @@ export const CAPABILITY_DOMAINS: CapabilityDomain[] = [
       "统计/计量分析归 quant_analytics 域（analysis / time_series 工具）：域内有对应 action 时不要手搓，域内没有（如自定义分布拟合）才用脚本兜底",
     ],
     tools: ["javascript"],
+    owner: "chat",
     notCovered: [{ topic: "需要访问本地文件或网络的批处理脚本" }],
     keywords: ["计算", "换算", "百分比", "复利", "标准差", "时间", "日期", "系统", "平台", "环境", "脚本"],
   },
@@ -202,7 +215,7 @@ export const AGENT_DOMAINS: Record<AgentType, string[]> = {
   chat: ["knowledge_web", "script_exec", "account_funds", "order_history", "render_ui"],
   strategy: ["strategy_backtest", "market_data", "script_exec", "quant_analytics", "render_ui"],
   risk: ["risk_monitoring", "account_funds", "position_holdings", "script_exec", "knowledge_web", "order_history", "quant_analytics", "render_ui"],
-  portfolio: ["market_data", "position_holdings", "account_funds", "strategy_backtest", "knowledge_web", "order_history", "risk_monitoring", "quant_analytics", "render_ui"],
+  portfolio: ["market_data", "position_holdings", "account_funds", "strategy_backtest", "knowledge_web", "order_history", "risk_monitoring", "quant_analytics", "script_exec", "render_ui"],
   analysis: ["quant_analytics", "option_derivatives", "market_data", "script_exec", "render_ui"],
 }
 
@@ -238,7 +251,7 @@ export const AGENT_TOOL_CONFIG: Record<AgentType, string[]> = {
   ],
   portfolio: [
     "quote", "position", "account", "backtest", "knowledge",
-    "data_manager", "order_query", "risk_monitor", "performance",
+    "data_manager", "order_query", "risk_monitor", "performance", "javascript",
     "ask_chat",
   ],
   analysis: [
@@ -291,15 +304,27 @@ export function isMutationAction(toolName: string, action: string): boolean {
  */
 export function capabilityOwner(toolName: string): {
   domains: CapabilityDomain[]
-  routeTo?: AgentType
+  /** 负责该能力的 Agent（域的 owner） */
+  owners: AgentType[]
 } {
   const domains = domainsForTool(toolName)
-  for (const d of domains) {
-    for (const nc of d.notCovered ?? []) {
-      if (nc.routeTo) return { domains, routeTo: nc.routeTo }
-    }
-  }
-  return { domains }
+  const owners = [...new Set(domains.map((d) => d.owner))]
+  return { domains, owners }
+}
+
+/**
+ * 转交路径：当前 Agent 要把某能力交给谁
+ *
+ * reachable 为 false 表示没有直达的转交工具（内部转交工具只有 ask_chat / ask_strategy / ask_risk / ask_portfolio）。
+ */
+export function transferRoute(
+  owner: AgentType,
+  currentAgent: AgentType,
+  residentTools: Set<string>,
+): { askTool?: string; reachable: boolean } {
+  if (owner === currentAgent) return { reachable: false }
+  const askTool = `ask_${owner}`
+  return { askTool, reachable: residentTools.has(askTool) }
 }
 
 /** Tier 1 索引里 scenarios 的截断长度 */
@@ -385,6 +410,13 @@ export function checkCapabilityMap(
       if (nc.routeTo && !AGENT_DOMAINS[nc.routeTo]) {
         issues.push(`能力域 ${d.id} 的 notCovered 指向了不存在的 Agent：${nc.routeTo}`)
       }
+    }
+  }
+
+  // 5) 域的负责 Agent 必须真实存在
+  for (const d of CAPABILITY_DOMAINS) {
+    if (!AGENT_DOMAINS[d.owner]) {
+      issues.push(`能力域 ${d.id} 的负责 Agent 不存在：${d.owner}`)
     }
   }
 
