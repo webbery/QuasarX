@@ -10,6 +10,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <set>
 #include <string>
 #include <utility>
@@ -319,7 +320,7 @@ double ScoreDrivenFilter::Q() const { return systemic_sigmoid(_eta); }
 
 double ScoreDrivenFilter::Tau() const { return 2.0 * Q() - 1.0; }
 
-double ScoreDrivenFilter::Rho() const { return std::sin(M_PI / 2.0 * Tau()); }
+double ScoreDrivenFilter::Rho() const { return std::sin(std::numbers::pi / 2.0 * Tau()); }
 
 double initial_eta(const std::vector<double>& qhat, size_t n_init) {
     if (n_init == 0 || qhat.empty()) return 0.0;
@@ -414,7 +415,7 @@ std::vector<SystemicFactorPoint> filter_systemic_series(const std::vector<System
         p._date = stat._date;
         p._q = q;
         p._tau = 2.0 * q - 1.0;
-        p._rho = std::sin(M_PI / 2.0 * p._tau);
+        p._rho = std::sin(std::numbers::pi / 2.0 * p._tau);
         p._eta = filter.Eta();
         p._breadth = std::fabs(stat._breadth);
         p._up = stat._up;
