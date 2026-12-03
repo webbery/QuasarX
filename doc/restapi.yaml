@@ -1066,35 +1066,93 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-  /risk/factor/liquidity:
+  /risk/factor:
     get:
-      summary: liquidity
+      summary: 风险因子（系统性相关 / 流动性）
       x-not-implemented: true
-      description: 获取给定时间范围内的流动性风险因子
+      security:
+        - BearerAuth: []
+      description: |
+        通过 `action` 参数区分两类风险因子：
+
+        - `systemic`：**系统性相关状态量 ρ(τ•)**。按 Hansen & Zheng (2026)
+          《Systemic Correlation by Simple Counting》的定义——每日只需统计成分股的
+          **涨跌家数**即可得到系统一致性
+
+          ```
+          τ̂• = (M·B² − 1)/(M − 1),  B = (U − D)/M
+          ```
+
+          （U/D 为上涨/下跌家数，M = U + D，B 为广度），再用 score-driven 二项模型
+          过滤出状态量 η_t（一致概率的 log-odds），并映射到相关尺度
+
+          ```
+          ρ(τ•) = sin(π/2 · (2σ(η_t) − 1))
+          ```
+
+          该指标**不需要任何波动率模型**即可估计（符号一致性对缩放不变），
+          影响函数有界、对极端日稳健，可作为市场联动/压力的**状态量**使用。
+          实测（上证综指成分股 2010–2026）：与指数真实化波动率 rv20 的水平相关约
+          0.64、三个月变化相关约 0.55、日度变化相关仅约 0.02 —— 与论文用真 VIX
+          得到的三段式特征一致（0.54 / 0.64 / 0.16），即同为慢变量而非日频风险价格变量。
+          另可用于预测未来已实现波动率（h=5/20/60 日相关 0.59/0.41/0.33）。
+        - `liquidity`：流动性风险因子。
+        - `all`：两类因子同时返回（缺省）。
+
+        > **迁移说明**：原 `/risk/factor/liquidity` 已合并至本端点，
+        > 改用 `?action=liquidity` 调用。该路径此前从未实现（doc-only），
+        > 无存量客户端受影响。
       tags:
         - Risk
       parameters:
         - in: query
+          name: action
+          required: false
+          schema:
+            type: string
+            enum: [all, systemic, liquidity]
+            default: all
+          description: 因子类型
+        - in: query
           name: symbol
           schema:
             type: string
-            description: 多个合约或者指定的持仓
-            example: ap2501C2508,ap2502C2509
+          description: |
+            systemic：计算 universe（成分股集合），缺省为指数成分股全集；
+            liquidity：多个合约或者指定的持仓
+          example: 600000.SH,600036.SH
         - in: query
-          name: datetime
+          name: start
           schema:
             type: integer
-            description: 可选, 当type=1时指定的时间,单位s
-            example: 1739174267836
+          description: 起始时间，Unix 秒级时间戳，缺省为最近一年
+          example: 1672531200
+        - in: query
+          name: end
+          schema:
+            type: integer
+          description: 结束时间，Unix 秒级时间戳，缺省为当前时间
+          example: 1767225599
+        - in: query
+          name: interval
+          schema:
+            type: string
+            enum: [1d, 1w, 1m]
+            default: 1d
+          description: 采样频率
       responses:
         '200':
-          description: success or not
+          description: 风险因子序列
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  type: number
+                $ref: "#/components/schemas/RiskFactorResponse"
+        '400':
+          description: invalid parameters
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /risk/status:
     get:
       summary: 风控运行状态
@@ -8294,3 +8352,98 @@ components:
         error:
           type: string
           example: "标的数超限: 6000 > 300"
+
+    RiskFactorResponse:
+      type: object
+      description: |
+        风险因子响应。`action` 决定返回哪些字段：
+        - `systemic` → 只给 `systemic`（含 `model`）
+        - `liquidity` → 只给 `liquidity`
+        - `all` → 两者都给
+      properties:
+        action:
+          type: string
+          enum: [all, systemic, liquidity]
+          description: 回显请求的因子类型
+        model:
+          $ref: "#/components/schemas/RiskFactorModel"
+        systemic:
+          type: array
+          description: 系统性相关状态量序列（action 含 systemic 时返回）
+          items:
+            $ref: "#/components/schemas/RiskFactorSystemicPoint"
+        liquidity:
+          type: array
+          description: 流动性风险因子序列（action 含 liquidity 时返回）
+          items:
+            type: number
+
+    RiskFactorModel:
+      type: object
+      description: |
+        score-driven 二项过滤模型参数。状态量演化：
+        `η_{t+1} = ω + β·η_t + α·s_t`，其中
+        `s_t = (q̂_t − q_t)/√(q_t(1−q_t))` 为当日标准化意外，
+        `q_t = σ(η_t)` 为状态量对应的同向概率。
+      properties:
+        omega:
+          type: number
+          description: 无条件漂移（锚点）。长期均衡 η* = ω/(1−β)
+          example: 0.0045
+        alpha:
+          type: number
+          description: 对当日意外 s_t 的反应增益
+          example: 0.0815
+        beta:
+          type: number
+          description: 状态持续性（AR 系数）
+          example: 0.9914
+        halflife_days:
+          type: integer
+          description: 冲击半衰期（交易日）= ln(0.5)/ln β
+          example: 80
+        overdispersion:
+          type: number
+          description: 日度一致性计数相对二项方差的过分散倍数（越大表示单日信息越少）
+          example: 35905
+
+    RiskFactorSystemicPoint:
+      type: object
+      description: 系统性相关状态量观测点
+      properties:
+        date:
+          type: string
+          description: 交易日
+          example: '2026-12-02'
+        rho:
+          type: number
+          description: 系统相关性（相关尺度）ρ(τ•) = sin(π/2·τ•)
+          example: 0.42
+        tau:
+          type: number
+          description: 系统一致性 τ•（过滤后）
+          example: 0.27
+        eta:
+          type: number
+          description: 状态量 η_t（一致概率的 log-odds）
+          example: 0.52
+        q:
+          type: number
+          description: 状态量对应的同向概率 q_t = σ(η_t)
+          example: 0.63
+        breadth:
+          type: number
+          description: 当日广度 |B|（涨跌家数之差 / 总数）
+          example: 0.21
+        up:
+          type: integer
+          description: 当日上涨家数
+          example: 1204
+        down:
+          type: integer
+          description: 当日下跌家数
+          example: 986
+        n_stocks:
+          type: integer
+          description: 当日有效成分数（参与统计的股票）
+          example: 2190

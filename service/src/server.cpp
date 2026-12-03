@@ -78,6 +78,7 @@
 #include "Handler/BackTestHandler.h"
 #include "Handler/CapacityHandler.h"
 #include "Handler/RiskStatusHandler.h"
+#include "Handler/RiskFactorHandler.h"
 #include "Handler/SRHandler.h"
 #include "Handler/UserHandler.h"
 #include "Handler/DataHandler.h"
@@ -197,6 +198,7 @@ _svr.Delete(API_VERSION api_name, [this](const httplib::Request & req, httplib::
 #define API_CAPACITY        "/capacity"
 #define API_RISK_STATUS     "/risk/status"
 #define API_RISK_RESET      "/risk/reset-breaker"
+#define API_RISK_FACTOR     "/risk/factor"
 #define API_INDEX           "/index/quote"
 #define API_MONTECARLO      "/predict/montecarlo"
 #define API_FINITE_DIFF     "/predict/finite_diff"
@@ -501,6 +503,7 @@ void Server::Regist() {
     REGIST_POST(API_CAPACITY);
     REGIST_GET(API_RISK_STATUS);
     REGIST_POST(API_RISK_RESET);
+    REGIST_GET(API_RISK_FACTOR);
     REGIST_GET(API_VOLATILITY);
     REGIST_GET(API_TIME_SERIES);
     REGIST_POST(API_TIME_SERIES);
@@ -2172,6 +2175,7 @@ void Server::InitHandlers() {
     RegistHandler(API_CAPACITY, CapacityHandler);
     RegistHandler(API_RISK_STATUS, RiskStatusHandler);
     RegistHandler(API_RISK_RESET, RiskStatusHandler);
+    RegistHandler(API_RISK_FACTOR, RiskFactorHandler);
     RegistHandler(API_TRADE_ORDER, OrderHandler);
     RegistHandler(API_TRADE_HISTORY, HistoryTradeHandler);
     RegistHandler(API_TRADE_DECISIONS, DecisionHandler);

@@ -312,7 +312,8 @@ def save_csv(df: pd.DataFrame, filepath: str, use_timestamp: bool = False):
 # 单只标的下载
 # ============================================================
 
-def download_single_data(symbol, data_dir, freq, start_date, end_date, asset_type="etf"):
+def download_single_data(symbol, data_dir, freq, start_date, end_date, asset_type="etf",
+                         adjust="both"):
     """下载后复权 + 不复权数据
 
     不复权(org)是原始价，是下游导入 close 列的唯一来源，必须拿到。
@@ -325,10 +326,17 @@ def download_single_data(symbol, data_dir, freq, start_date, end_date, asset_typ
 
     written = {}  # subdir -> 文件路径
 
-    for adjust_flag, subdir, label in [
+    # adjust="both" 下载两套；"1"/"3" 只下载其中一套，查询次数减半
+    plan = [
         ("1", f"{asset_type}_hfq", "后复权"),
         ("3", f"{asset_type}_org", "不复权"),
-    ]:
+    ]
+    if adjust == "1":
+        plan = plan[:1]
+    elif adjust == "3":
+        plan = plan[1:]
+
+    for adjust_flag, subdir, label in plan:
         df = download_etf_data(
             symbol=bs_code, freq=freq,
             start_date=start_date, end_date=end_date,
@@ -359,7 +367,7 @@ def download_single_data(symbol, data_dir, freq, start_date, end_date, asset_typ
         time.sleep(0.5)
 
     org_subdir = f"{asset_type}_org"
-    if org_subdir not in written:
+    if adjust == "both" and org_subdir not in written:
         # 没有不复权数据 = 没有原始价。删掉后复权残留，
         # 绝不让导入层把它当成原始价。
         for path in written.values():
@@ -391,6 +399,8 @@ def main():
     parser.add_argument("--end", default=None, help="结束日期 YYYY-MM-DD")
     parser.add_argument("--asset-type", default="etf", choices=["etf", "stock"],
                         help="资产类型: etf / stock")
+    parser.add_argument("--adjust", default="both", choices=["both", "1", "3"],
+                        help="复权: both=后复权+不复权(默认) / 1=仅后复权 / 3=仅不复权")
 
     args = parser.parse_args()
     symbols = [s.strip() for s in args.symbols.split(",") if s.strip()]
@@ -418,7 +428,8 @@ def main():
         succeeded = []
         for sym in symbols:
             if download_single_data(
-                sym, args.data_dir, args.freq, args.start, args.end, args.asset_type
+                sym, args.data_dir, args.freq, args.start, args.end, args.asset_type,
+                adjust=args.adjust,
             ):
                 succeeded.append(sym)
             if len(symbols) > 1:

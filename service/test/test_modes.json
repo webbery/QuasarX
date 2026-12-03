@@ -37,7 +37,8 @@
         "test_provenance",
         "test_stability",
         "test_credit",
-        "test_portfolio"
+        "test_portfolio",
+        "test_risk_factor"
       ]
     },
     "tickflow": {
