@@ -3,7 +3,7 @@
     <!-- 市场风险概览 -->
     <MarketRiskOverview
       v-model:market-type="selectedMarket"
-      :data="marketData"
+      :data="displayData"
     />
 
     <!-- 全局风控配置（可折叠） -->
@@ -23,10 +23,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onActivated } from 'vue'
+import { ref, computed, onMounted, onActivated } from 'vue'
 import axios from 'axios'
 import type { MarketType, StrategyRiskItem, MarketRiskData } from './types/risk'
 import { assessHealth } from './hooks/useHealthAssess'
+import { useSystemicFactor } from './hooks/useSystemicFactor'
 import MarketRiskOverview from './MarketRiskOverview.vue'
 import StrategyRiskList from './StrategyRiskList.vue'
 import GlobalRiskConfig from './GlobalRiskConfig.vue'
@@ -47,6 +48,28 @@ const marketData = ref<MarketRiskData>({
   declineCount: 0,
   sentimentIndex: 0,
   sentimentLabel: '',
+})
+
+// 系统性相关因子：/risk/factor 给出的 ρ 与当日涨跌家数
+const {
+  snapshot: systemicSnapshot,
+  status: systemicStatus,
+  error: systemicError,
+} = useSystemicFactor()
+
+// ρ 口径只覆盖上证综指成分股，涨跌家数也只在该市场下展示
+const displayData = computed<MarketRiskData>(() => {
+  const base = marketData.value
+  const point = selectedMarket.value === 'astock' ? systemicSnapshot.value?.latest : undefined
+  return {
+    ...base,
+    marketType: selectedMarket.value,
+    advanceCount: point?.up ?? 0,
+    declineCount: point?.down ?? 0,
+    systemic: systemicSnapshot.value,
+    systemicStatus: systemicStatus.value,
+    systemicError: systemicError.value,
+  }
 })
 
 // 策略风险数据（从后端 API 获取）

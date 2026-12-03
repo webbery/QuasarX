@@ -6,6 +6,30 @@ export type MarketType = 'astock' | 'future' | 'option' | 'usstock'
 export type RiskLevel = 'low' | 'medium' | 'high' | 'critical'
 export type StrategyType = 'option' | 'stock' | 'future' | 'mixed'
 
+/** /risk/factor 系统性相关序列的单点 */
+export interface SystemicPoint {
+  date: string
+  rho: number         // ρ(τ•)：系统性相关（相关尺度），0~1，越大越同步、越危险
+  tau: number         // τ•：过滤后的符号一致性
+  eta: number         // 一致概率的 log-odds
+  q: number           // 一致概率
+  breadth: number     // 当日广度 |B|
+  up: number          // 上涨家数
+  down: number        // 下跌家数
+  n_stocks: number    // 当日有效样本数
+}
+
+/** 涨跌统计卡片使用的系统性相关快照 */
+export interface SystemicFactorSnapshot {
+  latest: SystemicPoint
+  percentile1y: number  // 最新 ρ 在近一年窗口中的分位 0~100
+  sampleSize: number    // 分位参照的样本数
+  updatedAt: string
+}
+
+/** 系统性相关因子的加载状态 */
+export type SystemicFactorStatus = 'idle' | 'loading' | 'ready' | 'error'
+
 /** 市场风险概览数据 */
 export interface MarketRiskData {
   marketType: MarketType
@@ -17,6 +41,9 @@ export interface MarketRiskData {
   declineCount: number
   sentimentIndex: number     // 0-100
   sentimentLabel: string     // '极度恐惧' | '恐惧' | '中性' | '贪婪' | '极度贪婪'
+  systemic?: SystemicFactorSnapshot | null   // /risk/factor 给出的系统性相关
+  systemicStatus?: SystemicFactorStatus
+  systemicError?: string
 }
 
 /** 策略风险列表项 */

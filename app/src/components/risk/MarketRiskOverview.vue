@@ -36,7 +36,42 @@
           /
           <span class="down">{{ props.data.declineCount > 0 ? props.data.declineCount : '--' }}</span>
         </div>
-        <div class="card-sub">上涨 / 下跌</div>
+        <div class="card-sub">
+          上涨 / 下跌
+          <span v-if="latestDate" class="sub-date">· {{ latestDate }}</span>
+        </div>
+
+        <!-- 系统性相关 ρ -->
+        <div v-if="!isAstock" class="systemic-note">该口径仅覆盖上证综指成分股</div>
+        <div v-else class="systemic">
+          <template v-if="systemic">
+            <div class="systemic-head">
+              <span class="systemic-label">
+                系统性相关 ρ
+                <i class="fas fa-circle-info info-icon" :title="RHO_TOOLTIP"></i>
+              </span>
+              <span class="rho-chip" :style="{ background: rhoColor, color: rhoTextColor }">
+                {{ rhoValue.toFixed(3) }}
+              </span>
+            </div>
+            <!-- 刻度条：白→黄→红，标记当前水平 -->
+            <div class="risk-scale">
+              <div class="risk-scale-track"></div>
+              <div class="risk-scale-marker" :style="{ left: rhoLevelPct }"></div>
+            </div>
+            <div class="systemic-foot">
+              <span class="risk-level" :style="{ color: rhoColor }">{{ rhoLabel }}风险</span>
+              <span class="systemic-meta">
+                近1年 {{ percentile1y }}% 分位
+                <template v-if="systemicError">· 刷新失败</template>
+              </span>
+            </div>
+          </template>
+          <div v-else-if="status === 'error'" class="systemic-note error">{{ systemicError }}</div>
+          <div v-else class="systemic-note">
+            <i class="fas fa-spinner fa-spin"></i> 计算中…
+          </div>
+        </div>
       </div>
       <!-- 市场情绪卡片 -->
       <div class="risk-card">
@@ -55,20 +90,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onBeforeUnmount } from 'vue'
 import { useQuoteStore } from '@/stores/quoteStore'
-import type { MarketType } from './types/risk'
+import type { MarketType, MarketRiskData } from './types/risk'
+import { rhoToLevel, levelToColor, levelToLabel, contrastText, RISK_SCALE_GRADIENT } from './utils/riskColor'
 
 const props = defineProps<{
   marketType: MarketType
-  data: {
-    indexName: string
-    indexValue: number
-    changePercent: number
-    volatility: number
-    advanceCount: number
-    declineCount: number
-    sentimentIndex: number
-    sentimentLabel: string
-  }
+  data: MarketRiskData
 }>()
 
 const emit = defineEmits<{
@@ -79,6 +106,25 @@ const model = computed({
   get: () => props.marketType,
   set: (v: MarketType) => emit('update:marketType', v),
 })
+
+// 系统性相关 ρ 的口径说明
+const RHO_TOOLTIP =
+  '系统性相关 ρ(τ•)：按 Hansen & Zheng (2026)《Systemic Correlation by Simple Counting》，' +
+  '只统计成分股当日涨跌家数即可算，无需波动率模型。值越高说明个股越同步、分散化越失效，系统性风险越高。'
+
+const isAstock = computed(() => props.marketType === 'astock')
+const systemic = computed(() => props.data.systemic ?? null)
+const status = computed(() => props.data.systemicStatus ?? 'idle')
+const systemicError = computed(() => props.data.systemicError || '')
+
+const rhoValue = computed(() => systemic.value?.latest.rho ?? 0)
+const rhoLevel = computed(() => rhoToLevel(rhoValue.value))
+const rhoColor = computed(() => levelToColor(rhoLevel.value))
+const rhoTextColor = computed(() => contrastText(rhoColor.value))
+const rhoLabel = computed(() => levelToLabel(rhoLevel.value))
+const rhoLevelPct = computed(() => `${(rhoLevel.value * 100).toFixed(1)}%`)
+const percentile1y = computed(() => systemic.value?.percentile1y ?? 0)
+const latestDate = computed(() => systemic.value?.latest.date ?? '')
 
 // 沪深300指数实时价格 — 从 quoteStore 订阅，用于 IV Index 计算
 const quoteStore = useQuoteStore()
@@ -186,6 +232,10 @@ onBeforeUnmount(() => {
     margin-top: 6px;
   }
 
+  .sub-date {
+    opacity: 0.75;
+  }
+
   .up {
     color: var(--secondary);
   }
@@ -207,6 +257,99 @@ onBeforeUnmount(() => {
       background: linear-gradient(90deg, var(--secondary) 0%, var(--accent) 50%, #ff5252 100%);
       transition: width 0.5s ease;
     }
+  }
+
+  /* 系统性相关 ρ */
+  .systemic {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+
+  .systemic-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .systemic-label {
+    font-size: 12px;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .info-icon {
+    font-size: 11px;
+    cursor: help;
+    opacity: 0.7;
+  }
+
+  .rho-chip {
+    font-size: 15px;
+    font-weight: 700;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 刻度条：白→黄→红，标记当前水平 */
+  .risk-scale {
+    position: relative;
+    height: 16px;
+    margin: 10px 0 6px;
+  }
+
+  .risk-scale-track {
+    position: absolute;
+    top: 5px;
+    left: 0;
+    right: 0;
+    height: 6px;
+    border-radius: 3px;
+    background: v-bind(RISK_SCALE_GRADIENT);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  }
+
+  .risk-scale-marker {
+    position: absolute;
+    top: 0;
+    width: 3px;
+    height: 16px;
+    margin-left: -1.5px;
+    border-radius: 2px;
+    background: var(--darker-bg);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.75);
+  }
+
+  .systemic-foot {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .risk-level {
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .systemic-meta {
+    font-size: 11px;
+    color: var(--text-secondary);
+  }
+
+  .systemic-note {
+    margin-top: 12px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .systemic-note.error {
+    color: #ff8a80;
+    word-break: break-all;
   }
 }
 
