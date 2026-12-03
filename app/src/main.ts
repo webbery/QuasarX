@@ -11,12 +11,16 @@ import axios from 'axios'
 import { message } from './tool'
 import { createPinia } from 'pinia';
 import { useChatStore } from './stores/chatStore';
+import { installExitTokenCleanup } from './lib/api/session';
 
 axios.defaults.headers.common['Access-Control-Allow-Origin'] = process.env.VUE_APP_Access_Control_Allow_Origin
 const app = createApp(App)
 const pinia = createPinia();
 app.config.globalProperties.$message = message
 app.use(pinia)
+
+// 退出程序时清掉本地 token
+installExitTokenCleanup()
 
 // 启动时隐藏浮窗；会话与分支从 IndexedDB 恢复（不再清空历史）
 const chatStore = useChatStore()

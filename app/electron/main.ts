@@ -44,6 +44,50 @@ process.env.PUBLIC = process.env.VITE_DEV_SERVER_URL
 let mainWindow: BrowserWindow | null = null
 Store.initRenderer()
 
+// ============ 退出前清 token ============
+const TOKEN_CLEAR_REQ = 'app-before-close'
+const TOKEN_CLEAR_ACK = 'app-close-ack'
+
+let tokenCleared = false
+
+/**
+ * 通知所有渲染进程清掉本地 token，等 ack 或超时后返回
+ */
+function clearTokensBeforeQuit(timeoutMs = 500): Promise<void> {
+    if (tokenCleared) return Promise.resolve()
+
+    const wins = BrowserWindow.getAllWindows().filter(w => !w.isDestroyed())
+    if (!wins.length) {
+        tokenCleared = true
+        return Promise.resolve()
+    }
+
+    return new Promise<void>((resolve) => {
+        let settled = false
+        let timer: ReturnType<typeof setTimeout> | null = null
+
+        const onAck = () => {
+            if (settled) return
+            settled = true
+            ipcMain.removeListener(TOKEN_CLEAR_ACK, onAck)
+            if (timer) clearTimeout(timer)
+            tokenCleared = true
+            resolve()
+        }
+
+        timer = setTimeout(onAck, timeoutMs)
+        ipcMain.on(TOKEN_CLEAR_ACK, onAck)
+
+        for (const w of wins) {
+            try {
+                w.webContents.send(TOKEN_CLEAR_REQ)
+            } catch (err) {
+                console.error('[quit] 通知渲染进程清 token 失败:', err)
+            }
+        }
+    })
+}
+
 function createWindow() {
     const screenSize = screen.getPrimaryDisplay().workAreaSize
 
@@ -97,6 +141,18 @@ function createWindow() {
     mainWindow.webContents.setWindowOpenHandler(({ url }) => {
         if (url.startsWith('https:')) shell.openExternal(url)
         return { action: 'deny' }
+    })
+
+    // 关窗前先清 token，拿到 ack（或超时）后再真正关闭
+    const win = mainWindow
+    let closing = false
+    win.on('close', (e) => {
+        if (closing) return          // 第二次 close：放行
+        e.preventDefault()
+        closing = true
+        void clearTokensBeforeQuit().finally(() => {
+            if (win && !win.isDestroyed()) win.close()
+        })
     })
 }
 
@@ -501,6 +557,17 @@ ipcMain.handle('model-delete-strategy', async (_, strategyName: string) => {
         return { success: false, error: error.message };
     }
 });
+
+// 应用整体退出（macOS Cmd+Q、菜单退出）：同样先清 token 再真正退出
+let quitting = false
+app.on('before-quit', (e) => {
+    if (quitting) return
+    e.preventDefault()
+    quitting = true
+    void clearTokensBeforeQuit().finally(() => {
+        app.quit()
+    })
+})
 
 // Quit when all windows are closed, except on macOS. There, it's common
 // for applications and their menu bar to stay active until the user quits
