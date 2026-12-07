@@ -65,7 +65,6 @@ enum class StrategyNodeType {
     XGBoost,
     Debug,
     Stack,
-    Test,
     Spread,     // 价差计算节点（配对交易）
     Pair,       // 配对节点（按偏离度产出两腿动作）
     Protection, // 风控保护节点（止损/止盈/追踪/时间）

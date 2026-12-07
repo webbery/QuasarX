@@ -674,6 +674,8 @@ void FlowSubsystem::StartBacktestWithExchangeMgr(const String& strategy, run_id_
                     // 单位统一为"腿"：一个配对开仓会写两条 signal、生成两个 plan item、
                     // 产生两笔成交。三者不等说明有信号在中途被丢弃 —— 这类问题过去只能
                     // 靠"少了一笔成交"反推，因为丢单分支全是 DEBUG_INFO（Release 下展开为空）。
+                    // .signal 是目标方向（状态），按状态变化计数；反手（+1 ↔ -1）在
+                    // two_bar 策略下拆成两笔委托。
                     int64_t nSignal = 0;
                     int64_t nPlanned = 0;
                     int64_t nFilled = 0;
@@ -684,8 +686,12 @@ void FlowSubsystem::StartBacktestWithExchangeMgr(const String& strategy, run_id_
 
                             const String sigKey = base + ".signal";
                             if (context.exist(sigKey)) {
+                                double prev = 0.0;
                                 for (double v : context.get<Vector<double>>(sigKey)) {
-                                    if (v != 0.0) ++nSignal;
+                                    if (v != prev) {
+                                        nSignal += (prev != 0.0 && v != 0.0) ? 2 : 1;
+                                    }
+                                    prev = v;
                                 }
                             }
 

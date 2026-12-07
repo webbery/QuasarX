@@ -4,7 +4,6 @@
 #include <exception>
 #include <stdexcept>
 #include <unordered_map>
-#include "Nodes/TestNode.h"
 #include "Nodes/ExecuteNode.h"
 #include "Nodes/QuoteNode.h"
 #include "boost/algorithm/string.hpp"
@@ -51,7 +50,6 @@ namespace {
             {"debug", StrategyNodeType::Debug},
             {"execution", StrategyNodeType::Execution},
             {"portfolio", StrategyNodeType::Portfolio},
-            {"test", StrategyNodeType::Test},
             {"spread", StrategyNodeType::Spread},
             {"pair", StrategyNodeType::Pair},
             {"protection", StrategyNodeType::Protection},
@@ -173,9 +171,6 @@ List<QNode*> parse_strategy_script_v2(const nlohmann::json& content, Server* ser
             break;
         case StrategyNodeType::Portfolio:
             nodeInstance = generate_node<PortfolioNode>(node["id"], server);
-            break;
-        case StrategyNodeType::Test:
-            nodeInstance = generate_node<TestNode>(node["id"], server);
             break;
         case StrategyNodeType::Spread:
             nodeInstance = generate_node<SpreadNode>(node["id"]);

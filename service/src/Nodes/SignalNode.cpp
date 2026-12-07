@@ -132,37 +132,44 @@ NodeProcessResult SignalNode::Process(const String& strategy, DataContext& conte
     //     }
     // }
 
-    // 持仓读取 + 做空门控 + 已持仓不再加仓（基类统一处理）
-    Map<symbol_t, int64_t> heldSymbols = loadPositions(strategy);
-    applyShortableFilter(sells, heldSymbols);
-    applyNoAddOnPosition(buys, heldSymbols);
-    // for (auto it = buys.begin(); it != buys.end(); ++it) {
-    //     if (it->second == TradeAction::BUY) INFO("[SignalNode] {} BUY signal, held={}", get_symbol(it->first), heldSymbols.count(it->first) ? heldSymbols[it->first] : 0);
-    // }
-    // for (auto it = sells.begin(); it != sells.end(); ++it) {
-    //     if (it->second == TradeAction::SELL) INFO("[SignalNode] {} SELL signal, held={}", get_symbol(it->first), heldSymbols.count(it->first) ? heldSymbols[it->first] : 0);
-    // }
-    Map<symbol_t, TradeAction> decisions;
-    for (auto& trade: {buys, sells}) {
-        for (auto& item: trade) {
-            if (item.second != TradeAction::HOLD) {
-                if (decisions.count(item.first) && decisions[item.first] != item.second) {
-                    if (_server->GetRunningMode() != RuningType::Backtest) {
-                        STRATEGY_IMPORTANT(strategy, "[SignalNode] {} not match operation!", item.first);
-                    } else {
-                        IMPORTANT("[SignalNode] {} not match operation!", item.first);
-                    }
-                    continue;
-                }
-                decisions[item.first] = item.second;
-                TradeSignal *signal = new TradeSignal(item.first, item.second);
-                context.AddSignal(signal);
-            }
+    // 目标方向：做多命中 +1，做空命中 -1，两者都命中按空仓处理
+    Set<symbol_t> buyHits, sellHits;
+    for (auto& item : buys) {
+        if (item.second == TradeAction::BUY) {
+            buyHits.insert(item.first);
+        }
+    }
+    for (auto& item : sells) {
+        if (item.second == TradeAction::SELL) {
+            sellHits.insert(item.first);
         }
     }
 
-    // 将信号数据写入 context，供 debug 节点使用
-    writeSignals(context, decisions);
+    Map<symbol_t, int> targets;
+    for (auto& symbol : _pools) {
+        bool buyHit = buyHits.count(symbol) > 0;
+        bool sellHit = sellHits.count(symbol) > 0;
+
+        if (buyHit && sellHit) {
+            if (_server->GetRunningMode() != RuningType::Backtest) {
+                STRATEGY_IMPORTANT(strategy, "[SignalNode] {} 做多/做空条件同时命中，目标按空仓处理",
+                                   get_symbol(symbol));
+            } else {
+                IMPORTANT("[SignalNode] {} 做多/做空条件同时命中，目标按空仓处理", get_symbol(symbol));
+            }
+            targets[symbol] = 0;
+            continue;
+        }
+
+        int targetDir = buyHit ? 1 : (sellHit ? -1 : 0);
+        // 目标持空需要允许做空且标的在可做空名单内
+        if (targetDir < 0 && !canOpenShort(symbol)) {
+            targetDir = 0;
+        }
+        targets[symbol] = targetDir;
+    }
+
+    writeSignals(context, targets);
 
     return NodeProcessResult::Success;
 }

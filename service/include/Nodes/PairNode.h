@@ -13,7 +13,7 @@ class Server;
  *   {sym}.pair_beta   对冲系数，用于按 β 分配名义金额
  *
  * 输出：
- *   {sym}.signal      +1 = 买入，-1 = 卖出，0 = 保持（与 SignalNode 同格式）
+ *   {sym}.signal      目标方向：+1 = 持多，-1 = 持空，0 = 空仓（与 SignalNode 同格式）
  *   {sym}.strength    名义金额权重（分子腿 = 1，分母腿 = |β|）
  *   {sym}.group_id    定仓组标识（两腿同值），下游据此做组原子下单；
  *                     {sym}.pair_id 保留为兼容别名

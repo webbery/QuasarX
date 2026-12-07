@@ -58,12 +58,31 @@ bool ManualTiming::processSignal(const String& strategy, const TradeSignal& sign
 void ManualTiming::recordPositionSnapshot(symbol_t symbol, TradeAction action,
                                           int64_t quantity, const DataContext& context) {
     int64_t& pos = _positions[symbol];
+
+    // flag：0=开仓，1=平仓
+    unsigned char flag = 0;
+    const auto& signals = context.getAllSignals();
+    auto it = signals.find(symbol);
+    if (it != signals.end() && it->second) {
+        flag = it->second->GetFlag();
+    }
+
     if (action == TradeAction::BUY) {
-        // PortfolioNode 产出的 quantity 是目标持仓（绝对量），不是增量
-        pos = quantity;
+        if (flag == 1) {
+            // 买券还券：quantity 是买回数量，空头减仓
+            pos = (quantity >= -pos) ? 0 : pos + quantity;
+        } else {
+            // 开多：quantity 是开仓数量
+            pos = quantity;
+        }
     } else if (action == TradeAction::SELL) {
-        // SELL 传的是卖出数量：全清时正好归零，部分卖出保留剩余仓位
-        pos = (quantity >= pos) ? 0 : pos - quantity;
+        if (flag == 1) {
+            // 平多：quantity 是卖出数量，多头减仓
+            pos = (quantity >= pos) ? 0 : pos - quantity;
+        } else {
+            // 开空：quantity 是开仓数量
+            pos = -quantity;
+        }
     }
 
     const QuoteInfo* q = context.GetQuote(symbol);

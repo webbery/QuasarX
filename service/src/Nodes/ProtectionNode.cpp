@@ -18,11 +18,32 @@ ProtectionNode::~ProtectionNode() {
     // _guards 由 unique_ptr 自动清理
 }
 
+// 读取整数型节点参数：兼容 {"value": N} 包装与裸数字
+static int readIntParam(const nlohmann::json& node, int defaultValue) {
+    if (node.is_number_integer()) {
+        return node.get<int>();
+    }
+    if (node.is_object() && node.contains("value")) {
+        const auto& v = node.at("value");
+        if (v.is_number_integer()) return v.get<int>();
+        if (v.is_number_float()) return static_cast<int>(v.get<double>());
+    }
+    return defaultValue;
+}
+
 bool ProtectionNode::Init(const nlohmann::json& config) {
     auto& params = config["params"];
 
     // 使用 GuardFactory 创建 Guard 实例
     _guards = GuardFactory::createGuards(params);
+
+    // 风控平仓后的冷却 bar 数（0 = 不启用）
+    if (params.contains("cooldown_bars")) {
+        _cooldownBars = readIntParam(params["cooldown_bars"], 0);
+    } else if (params.contains("冷却") && params["冷却"].contains("cooldown_bars")) {
+        _cooldownBars = readIntParam(params["冷却"]["cooldown_bars"], 0);
+    }
+    if (_cooldownBars < 0) _cooldownBars = 0;
 
     // 日志输出创建的 Guard
     INFO("[ProtectionNode] Created {} guards:", _guards.size());
@@ -94,6 +115,9 @@ const nlohmann::json ProtectionNode::getParams() {
         {"MAE止损", {
             {"MAE止损开关", {{"type", "checkbox"}, {"value", false}}},
             {"MAE比例", {{"type", "number"}, {"value", 0.05}, {"step", 0.01}, {"min", 0.01}, {"max", 0.3}}}
+        }},
+        {"冷却", {
+            {"cooldown_bars", {{"type", "number"}, {"value", 0}, {"min", 0}, {"max", 100}}}
         }}
     };
 }
@@ -348,6 +372,10 @@ NodeProcessResult ProtectionNode::Process(const String& strategy, DataContext& c
         rc->_trigger_symbols = triggered_symbols;
         for (symbol_t sym : triggered_symbols) {
             handleTrigger(sym, triggered, strategy, context, _entry_info[sym]);
+            // 登记冷却：冷却期内 PortfolioNode 不允许该标的重新开仓
+            if (_cooldownBars > 0) {
+                context.SetRiskCooldown(sym, _cooldownBars);
+            }
         }
     }
 

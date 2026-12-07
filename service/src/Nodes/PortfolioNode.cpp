@@ -69,6 +69,7 @@ inline void recalcUsedCapital(ExecutionPlan& plan) {
 PortfolioNode::PortfolioNode(Server* server)
     : _server(server)
     , _positionRatio(0.5)
+    , _reversal_policy(std::make_unique<portfolio::TwoBarReversal>())
 {
 }
 
@@ -86,6 +87,24 @@ bool PortfolioNode::Init(const nlohmann::json& config) {
     if (params.contains("allowShort")) {
         _allowShort = params["allowShort"]["value"];
     }
+
+    // 反手策略：two_bar（默认）/ same_bar（未实现）
+    const String reversalMode = params.contains("reversal_mode")
+        ? static_cast<String>(params["reversal_mode"]["value"])
+        : String("two_bar");
+    bool reversalOk = false;
+    const portfolio::ReversalMode mode = portfolio::parseReversalMode(reversalMode, reversalOk);
+    if (!reversalOk) {
+        WARN("[PortfolioNode:{}] 未知 reversal_mode '{}'", _id, reversalMode);
+        return false;
+    }
+    if (mode == portfolio::ReversalMode::SameBar) {
+        WARN("[PortfolioNode:{}] reversal_mode=same_bar 未实现：持仓管理器不支持净额结算，"
+             "反手需拆两根 bar", _id);
+        return false;
+    }
+    _reversal_policy = std::make_unique<portfolio::TwoBarReversal>();
+    INFO("[PortfolioNode:{}] Reversal policy = {}", _id, _reversal_policy->name());
 
     // 持仓数与敞口控制
     if (params.contains("maxPositions")) {
@@ -154,36 +173,8 @@ void PortfolioNode::Prepare(const String& strategy, DataContext& context) {
 }
 
 NodeProcessResult PortfolioNode::Process(const String& strategy, DataContext& context) {
-    // 1. 获取上游节点的信号
-    Map<symbol_t, TradeAction> decisions;
-
-    for (const auto& symbol : _pool) {
-        String signalKey = get_symbol(symbol) + ".signal";
-        if (context.exist(signalKey)) {
-            const auto& signalVal = context.get<Vector<double>>(signalKey);
-            auto signal = signalVal.back();
-
-            if (signal > 0) {
-                decisions[symbol] = TradeAction::BUY;
-            } else if (signal < 0) {
-                decisions[symbol] = TradeAction::SELL;
-            } else {
-                decisions[symbol] = TradeAction::HOLD;
-            }
-        }
-    }
-
-    // 如果没有信号，保持现有仓位
-    if (decisions.empty()) {
-        for (const auto& symbol : _pool) {
-            decisions[symbol] = TradeAction::HOLD;
-        }
-    }
-
-    // ── 新增：风控短路检查 ──
-    applyRiskContext(context, decisions);
-
     const bool isBacktest = (_server->GetRunningMode() == RuningType::Backtest);
+
     // ── 价格 / 持仓来源 adapter ──
     // live 与 backtest 各一套，通过 adapter 注入 generatePlan。
     // 必须提到 applySizingWeights 之前 —— MVO 要读当前持仓判定"新买入"，
@@ -250,6 +241,51 @@ NodeProcessResult PortfolioNode::Process(const String& strategy, DataContext& co
             // 点查：不要为了取一个数量把整张持仓表拷一遍
             return capital->getHoldingQuantity(symbol);
         };
+    }
+
+    // ── 目标方向 ──
+    // {symbol}.signal：+1 持多 / -1 持空 / 0 空仓
+    Map<symbol_t, int> targets;
+    for (const auto& symbol : _pool) {
+        String signalKey = get_symbol(symbol) + ".signal";
+        int targetDir = 0;
+        if (context.exist(signalKey)) {
+            const auto& signalVal = context.get<Vector<double>>(signalKey);
+            if (!signalVal.empty()) {
+                targetDir = static_cast<int>(std::lround(signalVal.back()));
+            }
+        }
+        if (targetDir > 0) targetDir = 1;
+        else if (targetDir < 0) targetDir = -1;
+        // 不允许做空时目标持空降级为空仓
+        if (targetDir < 0 && !_allowShort) targetDir = 0;
+        // 风控冷却期内不允许重新开仓
+        if (context.GetRiskCooldown(symbol) > 0) {
+            targetDir = 0;
+            context.ConsumeRiskCooldown(symbol);
+        }
+        targets[symbol] = targetDir;
+    }
+
+    // 风控短路：触发风控的标的目标置为空仓
+    applyRiskContext(context, targets);
+
+    // ── 目标方向 + 持仓 → 本 bar 动作 ──
+    // 动作用于 sizing/建仓腿统计；具体委托由 generatePlanItems 的反转策略产出。
+    Map<symbol_t, TradeAction> decisions;
+    for (const auto& [symbol, targetDir] : targets) {
+        const int64_t cur = getPositionQuantity(symbol);
+        if (targetDir > 0) {
+            decisions[symbol] = (cur <= 0) ? TradeAction::BUY : TradeAction::HOLD;
+        } else if (targetDir < 0) {
+            decisions[symbol] = (cur >= 0) ? TradeAction::SELL : TradeAction::HOLD;
+        } else if (cur > 0) {
+            decisions[symbol] = TradeAction::SELL;
+        } else if (cur < 0) {
+            decisions[symbol] = TradeAction::BUY;
+        } else {
+            decisions[symbol] = TradeAction::HOLD;
+        }
     }
 
     // 2. 获取可用资金
@@ -336,7 +372,7 @@ NodeProcessResult PortfolioNode::Process(const String& strategy, DataContext& co
     applySizingWeights(strategy, context, decisions, getPositionQuantity);
 
     // 3. 生成执行计划
-    ExecutionPlan newPlan = generatePlan(strategy, context, decisions, targetCapital,
+    ExecutionPlan newPlan = generatePlan(strategy, context, decisions, targets, targetCapital,
                                          getQuotePrice, getPositionQuantity,
                                          isBacktest ? "backtest" : "live");
 
@@ -476,6 +512,7 @@ ExecutionPlan PortfolioNode::generatePlan(
     const String& strategy,
     DataContext& context,
     const Map<symbol_t, TradeAction>& decisions,
+    const Map<symbol_t, int>& targets,
     double targetCapital,
     std::function<double(symbol_t)> getQuotePrice,
     std::function<int64_t(symbol_t)> getPositionQuantity,
@@ -492,8 +529,8 @@ ExecutionPlan PortfolioNode::generatePlan(
         return plan;
     }
 
-    // 1. 生成原始执行项（含价格验证、持仓状态判断、数量计算）
-    plan._items = generatePlanItems(strategy, context, decisions, targetCapital,
+    // 1. 生成原始执行项
+    plan._items = generatePlanItems(strategy, context, decisions, targets, targetCapital,
                                      getQuotePrice, getPositionQuantity);
 
     // 2+3. 资金闸门 + 持仓敞口限制（仅 live 模式）
@@ -510,11 +547,12 @@ ExecutionPlan PortfolioNode::generatePlan(
 
 // ── generatePlan 子函数实现 ──
 
-// 1. 根据决策和持仓生成原始执行项
+// 1. 根据目标方向、持仓与反转策略生成原始执行项
 Vector<ExecutionItem> PortfolioNode::generatePlanItems(
     const String& strategy,
     DataContext& context,
     const Map<symbol_t, TradeAction>& decisions,
+    const Map<symbol_t, int>& targets,
     double targetCapital,
     const std::function<double(symbol_t)>& getQuotePrice,
     const std::function<int64_t(symbol_t)>& getPositionQuantity
@@ -537,96 +575,54 @@ Vector<ExecutionItem> PortfolioNode::generatePlanItems(
             continue;
         }
 
-        int64_t currentQty = getPositionQuantity(symbol);
+        const int64_t currentQty = getPositionQuantity(symbol);
         const double capital = ::getSymbolCapital(targetCapital, _weights, symbol);
 
-        if (item._action == TradeAction::HOLD) {
+        int targetDir = 0;
+        auto targetIt = targets.find(symbol);
+        if (targetIt != targets.end()) {
+            targetDir = targetIt->second;
+        }
+
+        const int64_t openQty = static_cast<int64_t>(capital / price / 100) * 100;
+        const portfolio::ReversalPlan plan =
+            _reversal_policy->resolve(currentQty, targetDir, openQty);
+
+        if (!plan._valid) {
+            // 保持多仓：HOLD 项带当前持仓，维持计划可比性
             if (currentQty > 0) {
                 item._quantity = static_cast<int>(currentQty);
-                item._limitPrice = price;
-                item._targetValue = item._quantity * price;
-                items.push_back(item);
-            }
-        } else if (item._action == TradeAction::BUY) {
-            if (currentQty < 0) {
-                // 有空仓，BUY = 平空
-                item._quantity = static_cast<int>(-currentQty);
-                item._flag = 1; // 平仓
-                item._limitPrice = price;
-                item._targetValue = item._quantity * price;
-                items.push_back(item);
-            } else if (currentQty > 0) {
-                // 已有多仓，跳过
-                if (ShouldWarnDrop(strategy, _id)) {
-                    WARN("[PortfolioNode:{}@{}] BUY {} 未生成执行项：已持多仓 {} 股，不再加仓",
-                         strategy, _id, get_symbol(item._symbol), currentQty);
-                }
-            } else {
-                // 无仓，BUY = 开多
-                int quantity = static_cast<int>(capital / price / 100) * 100;
-                if (quantity < 100) {
-                    // 预算不足一手
-                    if (ShouldWarnDrop(strategy, _id)) {
-                        WARN("[PortfolioNode:{}@{}] BUY {} 未生成执行项：数量 {} < 100 股"
-                             "（预算={:.0f}, 价格={:.2f}）",
-                             strategy, _id, get_symbol(item._symbol), quantity,
-                             capital, price);
-                    }
-                    // 仍然更新 signal 的 quantity/price，让 ExecuteNode 知道此 signal 已被评估
-                    auto* signal = context.getSignalBySymbol(symbol);
-                    if (signal) {
-                        signal->SetQuantity(quantity);
-                        signal->SetPrice(price);
-                    }
-                } else {
-                    item._quantity = quantity;
-                    item._flag = 0; // 开仓
-                    item._limitPrice = price;
-                    item._targetValue = quantity * price;
-                    items.push_back(item);
-                }
-            }
-        } else if (item._action == TradeAction::SELL) {
-            if (currentQty > 0) {
-                // 平多
-                item._quantity = static_cast<int>(currentQty);
-                item._flag = 1; // 平仓
                 item._limitPrice = price;
                 item._targetValue = currentQty * price;
                 items.push_back(item);
-            } else if (currentQty == 0 && _allowShort) {
-                // 做空（开仓）
-                int quantity = static_cast<int>(capital / price / 100) * 100;
-                if (quantity >= 100) {
-                    item._quantity = quantity;
-                    item._flag = 0; // 开仓
-                    item._limitPrice = price;
-                    item._targetValue = quantity * price;
-                    items.push_back(item);
-                } else {
-                    // 预算不足一手时开空会被丢弃
-                    if (ShouldWarnDrop(strategy, _id)) {
-                        WARN("[PortfolioNode:{}@{}] SELL(开空) {} 未生成执行项：数量 {} < 100 股"
-                             "（预算={:.0f}, 价格={:.2f}）",
-                             strategy, _id, get_symbol(item._symbol), quantity,
-                             capital, price);
-                    }
-                    // 写回已评估的 quantity/price
-                    auto* signal = context.getSignalBySymbol(symbol);
-                    if (signal) {
-                        signal->SetQuantity(quantity);
-                        signal->SetPrice(price);
-                    }
-                }
-            } else {
-                // 空仓且不允许做空 → SELL 无处落地
-                if (ShouldWarnDrop(strategy, _id)) {
-                    WARN("[PortfolioNode:{}@{}] SELL {} 未生成执行项：无持仓且未开启做空"
-                         "（allowShort={}），该腿被丢弃",
-                         strategy, _id, get_symbol(item._symbol), _allowShort);
-                }
             }
+            continue;
         }
+
+        if (plan._isOpen && plan._quantity < 100) {
+            // 预算不足一手
+            if (ShouldWarnDrop(strategy, _id)) {
+                WARN("[PortfolioNode:{}@{}] {} {} 未生成执行项：数量 {} < 100 股"
+                     "（预算={:.0f}, 价格={:.2f}）",
+                     strategy, _id,
+                     (plan._action == TradeAction::BUY ? "BUY(开多)" : "SELL(开空)"),
+                     get_symbol(item._symbol), plan._quantity, capital, price);
+            }
+            // 写回已评估的 quantity/price
+            auto* signal = context.getSignalBySymbol(symbol);
+            if (signal) {
+                signal->SetQuantity(static_cast<int>(plan._quantity));
+                signal->SetPrice(price);
+            }
+            continue;
+        }
+
+        item._action = plan._action;
+        item._quantity = static_cast<int>(plan._quantity);
+        item._flag = plan._isOpen ? 0 : 1;
+        item._limitPrice = price;
+        item._targetValue = plan._quantity * price;
+        items.push_back(item);
     }
 
     return items;
@@ -997,11 +993,8 @@ bool PortfolioNode::isPlanChanged(const ExecutionPlan& newPlan) {
     return false;
 }
 
-// ── 风控短路：只把触发风控的标的改为 SELL ──
-// 原实现把全部 decisions 都改成 SELL，等于"一只标的触发 → 清空整个组合"，
-// 其余持仓会被连带平掉并打上"紧急"标记。现在只处理带标的的触发集合；
-// 集合为空（风控未定位到具体标的）时才退回全局平仓语义。
-void PortfolioNode::applyRiskContext(DataContext& context, Map<symbol_t, TradeAction>& decisions) {
+// ── 风控短路：把触发风控的标的目标置为空仓 ──
+void PortfolioNode::applyRiskContext(DataContext& context, Map<symbol_t, int>& targets) {
     auto* rc = context.GetRiskContext();
     if (!rc || !rc->Triggered()) {
         return;
@@ -1010,11 +1003,9 @@ void PortfolioNode::applyRiskContext(DataContext& context, Map<symbol_t, TradeAc
     INFO("[PortfolioNode] {} RiskContext triggered (type={}, symbols={})",
             to_string(rc->_trigger_type), context.CurrentStrategy(), rc->_trigger_symbols.size());
 
-    for (auto& [symbol, action] : decisions) {
+    for (auto& [symbol, targetDir] : targets) {
         if (rc->_trigger_symbols.count(symbol) == 0) continue;
-        if (action != TradeAction::SELL) {
-            action = TradeAction::SELL;
-        }
+        targetDir = 0;
     }
 }
 
@@ -1177,6 +1168,7 @@ void PortfolioNode::applySizingWeights(
 
 const nlohmann::json PortfolioNode::getParams() {
     return {"positionRatio", "pool", "allowShort", "sizing_method",
+            "reversal_mode",
             "max_single_pct", "max_total_pct", "max_gross_pct", "max_net_pct",
             "volatility_target", "strength",
             // Kelly

@@ -1053,3 +1053,235 @@ class TestPairTradingStrategy:
         # 两腿最终都要回到 0（配对平仓）
         assert position[sym_a] == 0 and position[sym_b] == 0, (
             f"回测结束时仍有未平仓位: A={position[sym_a]} B={position[sym_b]}")
+
+
+@pytest.mark.usefixtures("auth_token")
+class TestTargetPositionSemantics:
+    """目标方向（target position）语义端到端测试。
+
+    信号语义：buy 命中 → 目标 +1；sell 命中 → 目标 -1；都不命中 → 目标 0。
+    数据 sz.900003 先涨后跌，由 metric_test_data/rise_fall_strategy.json 带入导入清单。
+    反手预期：bar N 平多，bar N+1 才开空（reversal_mode=two_bar）。
+    """
+
+    SYMBOL = "sz.900003"
+    DEBUG_LABEL = "debug_target"
+    BACKTEST = {"start": "2023-01-01", "end": "2023-04-01"}
+
+    @pytest.fixture(autouse=True)
+    def _backtest_only(self, is_backtest):
+        if not is_backtest:
+            pytest.skip("目标方向语义通过历史回测验证，tickflow/实盘模式跳过")
+
+    def _build(self, strategy_id, *, buy, sell, allow_short,
+               reversal_mode="two_bar", cooldown_bars=None):
+        from strategy_builder import StrategyBuilder
+
+        builder = (StrategyBuilder(
+            strategy_id, f"目标方向_{strategy_id}",
+            description="目标方向语义测试",
+            capital=500000,
+            backtest=self.BACKTEST,
+            source="A_hfq",
+            margin={"allowShort": allow_short},
+            reversal_mode=reversal_mode,
+        )
+            .input("1", symbol=self.SYMBOL)
+            .signal("2", self.SYMBOL, buy=buy, sell=sell,
+                    allow_short=allow_short)
+            .portfolio("3", position_ratio=1.0, allow_short=allow_short,
+                       sizing_method="equal")
+            .debug("6", self.DEBUG_LABEL)
+            .execution("4"))
+
+        builder.connect("1", "2", prop="close")
+        builder.connect("2", "3")
+        builder.connect("2", "6")
+        if cooldown_bars is None:
+            builder.connect("3", "4")
+        else:
+            builder.protection(
+                "5",
+                stop_loss={"enabled": True, "percent": 0.01},
+                cooldown_bars=cooldown_bars)
+            builder.connect("3", "5")
+            builder.connect("5", "4")
+        return builder.build()
+
+    def _post(self, strategy, auth_token):
+        from tool import reclaim_capital
+
+        reclaim_capital(auth_token)
+        return requests.post(
+            f"{BASE_URL}/backtest",
+            json={"script": json.dumps(strategy), "validate": False},
+            headers={"Authorization": auth_token},
+            verify=VERIFY_SSL,
+            timeout=300,
+        )
+
+    def _run(self, strategy, auth_token):
+        resp = self._post(strategy, auth_token)
+        assert resp.status_code == 200, f"回测失败: {resp.status_code} {resp.text[:300]}"
+        return resp.json()
+
+    def _position_track(self, result):
+        """按时间回放成交，返回每笔成交前后的持仓。
+
+        /v0/backtest 的 buy/sell 每条是 [symbol, time, quantity, price]。
+        买入加仓、卖出减仓，pre/post 为成交前后持仓。
+        """
+        events = []
+        for side in ("buy", "sell"):
+            for symbol, ts, qty, _price in result.get(side, []):
+                if symbol != self.SYMBOL:
+                    continue
+                events.append((int(ts), side, int(qty)))
+        events.sort()
+
+        position = 0
+        track = []
+        for ts, side, qty in events:
+            pre = position
+            position += qty if side == "buy" else -qty
+            track.append({"ts": ts, "side": side, "qty": qty,
+                          "pre": pre, "post": position})
+        return track, position
+
+    def _signal_series(self, strategy_id):
+        import pandas as pd
+
+        csv_path = DEBUG_DIR / strategy_id / f"{self.DEBUG_LABEL}.csv"
+        assert csv_path.exists(), f"Debug CSV 不存在: {csv_path}"
+        df = pd.read_csv(csv_path)
+        column = f"{self.SYMBOL}.signal"
+        assert column in df.columns, (
+            f"Debug CSV 缺少 {column}，实际列: {list(df.columns)}")
+        return df, pd.to_numeric(df[column], errors="coerce").fillna(0)
+
+    def test_target_zero_closes_position(self, auth_token):
+        """buy 条件失效后目标变 0，已有多头被全额平掉。"""
+        strategy = self._build(
+            "test_tp_zero_close",
+            buy="close[t] > close[t-1]", sell="false", allow_short=False)
+        result = self._run(strategy, auth_token)
+        track, final = self._position_track(result)
+
+        buys = [e for e in track if e["side"] == "buy"]
+        sells = [e for e in track if e["side"] == "sell"]
+        assert buys, "应出现开多成交"
+        assert sells, "目标归零后应出现平多成交"
+        assert sells[0]["ts"] > buys[0]["ts"]
+        assert sells[0]["pre"] > 0 and sells[0]["qty"] == sells[0]["pre"], (
+            f"平多应全额成交：卖出 {sells[0]['qty']}，持仓 {sells[0]['pre']}")
+        assert sells[0]["post"] == 0, f"平多后持仓应归零，实际 {sells[0]['post']}"
+        assert all(e["post"] >= 0 for e in track), (
+            "sell 表达式为 false 且未开做空，持仓不应为负")
+        assert final >= 0
+
+    def test_reversal_two_bar(self, auth_token):
+        """目标从 +1 变 -1：本 bar 只平多，下一 bar 才开空。"""
+        strategy_id = "test_tp_two_bar"
+        strategy = self._build(
+            strategy_id,
+            buy="close[t] > close[t-1]", sell="close[t] < close[t-1]",
+            allow_short=True)
+        result = self._run(strategy, auth_token)
+        track, _ = self._position_track(result)
+
+        _, signals = self._signal_series(strategy_id)
+        if not (signals == -1).any():
+            pytest.skip(
+                "sz.900003 的目标持空被降级（不在 margin_stock 名单）："
+                "停服后执行 python3 test/prepare.py margin_stock "
+                "--symbols sz.900003，再启动服务重跑")
+
+        assert any(e["side"] == "buy" for e in track), "应出现开多成交"
+        close_idx = next(
+            (i for i, e in enumerate(track)
+             if e["side"] == "sell" and e["pre"] > 0), None)
+        assert close_idx is not None, "反手时应出现平多成交"
+        close = track[close_idx]
+        assert close["qty"] == close["pre"] and close["post"] == 0, (
+            f"平多应全额成交并归零，实际卖 {close['qty']} 持 {close['pre']}")
+
+        open_idx = next(
+            (i for i in range(close_idx + 1, len(track))
+             if track[i]["side"] == "sell" and track[i]["pre"] == 0), None)
+        assert open_idx is not None, "平多后应出现开空成交"
+        open_short = track[open_idx]
+        assert open_short["ts"] > close["ts"], (
+            f"平多 {close['ts']} 与开空 {open_short['ts']} 应在不同 bar")
+        assert open_short["post"] < 0, (
+            f"开空后持仓应为负，实际 {open_short['post']}")
+
+    def test_allow_short_false_degrades_target_short(self, auth_token):
+        """allowShort=false 时目标 -1 降级为 0：只平多，不开空。"""
+        strategy_id = "test_tp_no_short"
+        strategy = self._build(
+            strategy_id,
+            buy="close[t] > close[t-1]", sell="close[t] < close[t-1]",
+            allow_short=False)
+        result = self._run(strategy, auth_token)
+        track, final = self._position_track(result)
+
+        _, signals = self._signal_series(strategy_id)
+        assert not (signals == -1).any(), (
+            "allowShort=false 时目标持空应降级为 0，信号序列不应出现 -1")
+        assert (signals == 1).any(), "上涨段应出现目标 +1"
+
+        assert any(e["side"] == "buy" for e in track), "应出现开多成交"
+        assert all(e["post"] >= 0 for e in track), (
+            "allowShort=false 时空头持仓应始终为 0")
+        assert final >= 0
+        for e in track:
+            if e["side"] == "sell":
+                assert e["pre"] > 0 and e["qty"] == e["pre"] and e["post"] == 0, (
+                    f"卖出只能是全额平多，实际 pre={e['pre']} qty={e['qty']} "
+                    f"post={e['post']}")
+
+    def test_same_bar_reversal_rejected(self, auth_token):
+        """reversal_mode=same_bar 未实现，策略初始化应失败。"""
+        strategy = self._build(
+            "test_tp_same_bar",
+            buy="true", sell="false", allow_short=True,
+            reversal_mode="same_bar")
+        resp = self._post(strategy, auth_token)
+        assert resp.status_code != 200, (
+            "reversal_mode=same_bar 未实现，策略初始化应失败，"
+            f"实际 HTTP {resp.status_code}: {resp.text[:300]}")
+        assert resp.text.strip(), "失败响应应包含错误信息"
+
+    def test_cooldown_delays_reentry(self, auth_token):
+        """止损平仓后 cooldown_bars 内不重新开仓。"""
+        import pandas as pd
+
+        strategy_id = "test_tp_cooldown"
+        cooldown_bars = 3
+        strategy = self._build(
+            strategy_id,
+            buy="true", sell="false", allow_short=False,
+            cooldown_bars=cooldown_bars)
+        result = self._run(strategy, auth_token)
+        track, _ = self._position_track(result)
+
+        df, _ = self._signal_series(strategy_id)
+        stamps = pd.to_datetime(df["datetime"])
+        bar_index = {int(ts.timestamp()): i for i, ts in enumerate(stamps)}
+
+        gaps = []
+        for i, event in enumerate(track):
+            if event["side"] != "sell":
+                continue
+            nxt = next((e for e in track[i + 1:] if e["side"] == "buy"), None)
+            if nxt is None:
+                continue
+            sell_bar = bar_index.get(event["ts"])
+            buy_bar = bar_index.get(nxt["ts"])
+            if sell_bar is None or buy_bar is None:
+                continue
+            gaps.append(buy_bar - sell_bar)
+
+        assert gaps, "应至少出现一次止损平仓后的重新开仓"
+        assert min(gaps) >= cooldown_bars, (
+            f"冷却 {cooldown_bars} 根 bar 内不应重开，实际间隔 {gaps}")

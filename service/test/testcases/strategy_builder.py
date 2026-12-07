@@ -129,7 +129,7 @@ KNOWN_PARAMS = {
     # protection 用嵌套对象，key 是各个风控器的名字
     "protection": {"stop_loss", "take_profit", "trailing_stop", "time_stop",
                    "formula_stop", "atr_stop_loss", "ma_stop_loss", "r2_stop_loss",
-                   "mae_stop_loss"},
+                   "mae_stop_loss", "cooldown_bars"},
 }
 
 # 只给前端渲染用、服务端不读的 key。写错无害，不告警。
@@ -233,12 +233,10 @@ def debug_node(nid, label, *, suffix="csv", position=None):
 
 def signal_node(nid, symbol, *, buy="true", sell="false", allow_short=None,
                 label="买入信号", position=None):
-    """信号节点。buy/sell 是表达式文本（"true" 表示恒真）。
+    """信号节点。
 
-    SignalNode 的标的来自上游节点（它从上游 QuoteInputNode 收集 symbols），
-    节点上的 code 服务端不读，所以这里不写。`symbol` 参数保留，一是与其他
-    节点工厂签名一致，二是后续若 SignalNode 改回按 code 取标的，放开下面
-    注释掉的那行即可。
+    buy 命中 → 目标持多(+1)；sell 命中 → 目标持空(-1)；都不命中或同时命中 → 目标空仓(0)。
+    目标持空要求 allow_short 为真且标的在 margin_stock 名单内。
     """
     params = {
         # "code": P.text(_codes(symbol)),
@@ -374,7 +372,7 @@ def hmm_node(nid, *, n_states=3, train_window=252, warmup_period=60,
 def protection_node(nid, *, label="风控保护", stop_loss=None, take_profit=None,
                     trailing_stop=None, time_stop=None, formula_stop=None,
                     atr_stop_loss=None, ma_stop_loss=None, r2_stop_loss=None,
-                    mae_stop_loss=None, position=None):
+                    mae_stop_loss=None, cooldown_bars=None, position=None):
     """风控保护节点。
 
     与其他节点不同，protection 用嵌套对象而不是 {"value":..,"type":..} 包装：
@@ -401,6 +399,8 @@ def protection_node(nid, *, label="风控保护", stop_loss=None, take_profit=No
                       ("mae_stop_loss", mae_stop_loss)):
         if spec is not None:
             params[key] = dict(spec)
+    if cooldown_bars is not None:
+        params["cooldown_bars"] = P.number(cooldown_bars)
     return _node(nid, "protection", label, params, position)
 
 
@@ -606,7 +606,8 @@ class StrategyBuilder:
     """
 
     def __init__(self, strategy_id, name=None, *, version=1, description=None,
-                 capital=None, backtest=None, source=None):
+                 capital=None, backtest=None, source=None,
+                 reversal_mode=None, margin=None, root=None):
         self._id = strategy_id
         self._name = name if name is not None else strategy_id
         self._version = version
@@ -614,6 +615,9 @@ class StrategyBuilder:
         self._capital = capital
         self._backtest = backtest
         self._source = source
+        self._reversal_mode = reversal_mode
+        self._margin = margin
+        self._root = dict(root or {})
         self._nodes = []
         self._edge_specs = []
 
@@ -718,6 +722,11 @@ class StrategyBuilder:
             envelope["backtest"] = self._backtest
         if self._source is not None:
             envelope["source"] = self._source
+        if self._reversal_mode is not None:
+            envelope["reversal_mode"] = self._reversal_mode
+        if self._margin is not None:
+            envelope["margin"] = dict(self._margin)
+        envelope.update(self._root)
         envelope["nodes"] = nodes
         envelope["edges"] = edges
         return envelope

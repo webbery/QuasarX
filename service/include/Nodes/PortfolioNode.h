@@ -2,6 +2,7 @@
 #include "DataContext.h"
 #include "StrategyNode.h"
 #include "Nodes/ExecutionPlan.h"
+#include "Nodes/Portfolio/ReversalPolicy.h"
 #include "RiskContext.h"
 
 #include <memory>
@@ -36,17 +37,19 @@ private:
         const String& strategy,
         DataContext& context,
         const Map<symbol_t, TradeAction>& decisions,
+        const Map<symbol_t, int>& targets,
         double targetCapital,
         std::function<double(symbol_t)> getQuotePrice,
         std::function<int64_t(symbol_t)> getPositionQuantity,
         const String& source);
 
     // generatePlan 子函数拆分：
-    // 1. 根据决策和持仓生成原始执行项（含价格验证、持仓状态判断、数量计算）
+    // 1. 根据目标方向、持仓与反转策略生成原始执行项
     Vector<ExecutionItem> generatePlanItems(
         const String& strategy,
         DataContext& context,
         const Map<symbol_t, TradeAction>& decisions,
+        const Map<symbol_t, int>& targets,
         double targetCapital,
         const std::function<double(symbol_t)>& getQuotePrice,
         const std::function<int64_t(symbol_t)>& getPositionQuantity);
@@ -70,8 +73,8 @@ private:
                                DataContext& context,
                                ExecutionPlan& plan);
 
-    // 风控短路检查：RiskContext.triggered 为 true 时，将 decisions 全部改为 SELL
-    void applyRiskContext(DataContext& context, Map<symbol_t, TradeAction>& decisions);
+    // 风控短路：把触发风控的标的目标置为空仓
+    void applyRiskContext(DataContext& context, Map<symbol_t, int>& targets);
 
     // 构造本轮"目标建仓腿"：多空合一、按组连续、组内 share 归一化。
     // 组不完整（有腿在持仓 / 有腿不建仓）时整组跳过。
@@ -103,6 +106,9 @@ private:
 
     // 组合计算模型（Init 时创建，只保留被选中的那一个）
     std::unique_ptr<portfolio::PortfolioModel> _sizing_model;
+
+    // 反手策略（reversal_mode 配置，默认 two_bar）
+    std::unique_ptr<portfolio::ReversalPolicy> _reversal_policy;
 
     // 模型算出的权重（占 targetCapital 的比例），generatePlan 使用。
     // 空 map = 不调整，按等权均分。

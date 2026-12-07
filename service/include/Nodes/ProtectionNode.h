@@ -89,6 +89,9 @@ private:
     // 已触发但尚未平仓的标的
     Set<symbol_t> _pending_close;
 
+    // 风控平仓后的冷却 bar 数（0 = 不启用）
+    int _cooldownBars = 0;
+
     // 公式止损（特殊处理）
     FormulaParser* _formulaParser = nullptr;
     Vector<symbol_t> _formulaSymbols;

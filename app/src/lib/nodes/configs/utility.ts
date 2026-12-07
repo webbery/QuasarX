@@ -39,19 +39,3 @@ export const debugNode: NodeRegistryEntry = {
 
 registerNode(debugNode)
 
-export const testNode: NodeRegistryEntry = {
-  id: 'test',
-  label: '测试',
-  nodeType: 'test',
-  category: 'utility',
-  icon: 'fas fa-vial',
-  description: '测试节点，用于验证策略流程。',
-  inputs: ['timeseries'],
-  outputs: ['timeseries'],
-  params: [
-    { key: 'param', label: '参数', type: 'text', default: '' },
-  ],
-  example: { param: '' }
-}
-
-registerNode(testNode)

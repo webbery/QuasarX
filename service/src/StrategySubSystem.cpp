@@ -401,6 +401,20 @@ StrategyStatus StrategySubSystem::InitStrategy(const String& strategyName, const
         }
     }
 
+    // 注入根级 reversal_mode 到 PortfolioNode
+    if (script.contains("reversal_mode") && script["reversal_mode"].is_string()) {
+        String reversalMode = script["reversal_mode"].get<String>();
+        for (auto& [nodeId, nodeConfig] : nodeConfigMap) {
+            if (nodeConfig.value("nodeType", "") != "portfolio") continue;
+            if (!nodeConfig.contains("params")) {
+                nodeConfig["params"] = nlohmann::json::object();
+            }
+            nodeConfig["params"]["reversal_mode"] = {{"value", reversalMode}, {"type", "string"}};
+            INFO("[StrategySubSystem] Injected reversal_mode={} into portfolio node {}",
+                 reversalMode, nodeId);
+        }
+    }
+
     auto sorted_nodes = topo_sort(nodes);
 
     // 按拓扑顺序初始化节点（确保数据源节点先于下游节点初始化）

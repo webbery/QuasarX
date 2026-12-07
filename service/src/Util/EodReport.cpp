@@ -305,7 +305,7 @@ EodDebugReport BuildEodDebugReport(Server* server,
             html += R"h(<th style="text-align:right;padding:8px 10px;font-weight:600;color:#64748b;font-size:11px;border-bottom:2px solid #e2e8f0;">P2</th>)h";
         }
         
-        html += R"h(<th style="text-align:right;padding:8px 10px;font-weight:600;color:#64748b;font-size:11px;border-bottom:2px solid #e2e8f0;">信号</th>)h";
+        html += R"h(<th style="text-align:right;padding:8px 10px;font-weight:600;color:#64748b;font-size:11px;border-bottom:2px solid #e2e8f0;">目标方向</th>)h";
         html += "</tr></thead><tbody>";
         
         // 数据行
@@ -324,8 +324,8 @@ EodDebugReport BuildEodDebugReport(Server* server,
                 values["P" + std::to_string(i)] = getLastValue(context, key);
             }
             
-            // 信号
-            values["信号"] = getLastValue(context, symStr + ".signal");
+            // 目标方向：+1 持多 / -1 持空 / 0 空仓
+            values["目标方向"] = getLastValue(context, symStr + ".signal");
             
             html += htmlTableRow(symStr, decision, values, spec.classNames);
         }

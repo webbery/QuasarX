@@ -245,6 +245,19 @@ double DataContext::GetAdjFactor(symbol_t symbol) const {
     return q ? adj_factor(*q) : 1.0;
 }
 
+int DataContext::GetRiskCooldown(symbol_t symbol) const {
+    auto itr = _riskCooldown.find(symbol);
+    return (itr == _riskCooldown.end()) ? 0 : itr->second;
+}
+
+void DataContext::ConsumeRiskCooldown(symbol_t symbol) {
+    auto itr = _riskCooldown.find(symbol);
+    if (itr == _riskCooldown.end()) return;
+    if (itr->second > 0) {
+        --itr->second;
+    }
+}
+
 void DataContext::setInitialCapital(double capital) {
     _initialCapital = capital;
 }

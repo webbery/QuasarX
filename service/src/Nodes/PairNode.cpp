@@ -537,7 +537,15 @@ NodeProcessResult PairNode::Process(const String& strategy, DataContext& context
     }
     publishTradeStats(context, static_cast<uint32_t>(pairId));
 
-    writeSignals(context, decisions);
+    // 目标方向 = 动作执行后应持有的方向
+    Map<symbol_t, int> targets;
+    for (auto& symbol : _pools) {
+        auto it = decisions.find(symbol);
+        targets[symbol] = (it == decisions.end())
+                              ? targetFromAction(TradeAction::HOLD, qtyOf(symbol))
+                              : targetFromAction(it->second, qtyOf(symbol));
+    }
+    writeSignals(context, targets);
 
     return NodeProcessResult::Success;
 }

@@ -400,6 +400,19 @@ public:
         return &_risk_context;
     }
 
+    // ============ 风控平仓冷却 ============
+
+    // 登记某标的的冷却 bar 数（覆盖式写入）
+    void SetRiskCooldown(symbol_t symbol, int bars) {
+        _riskCooldown[symbol] = bars;
+    }
+
+    // 读取某标的剩余冷却 bar 数（不修改）
+    int GetRiskCooldown(symbol_t symbol) const;
+
+    // 冷却计数减 1（最小为 0）
+    void ConsumeRiskCooldown(symbol_t symbol);
+
     double getAvailableCapital() const;
 
     void setInitialCapital(double capital);
@@ -545,6 +558,9 @@ private:
 
     // 风控上下文（独立于节点数据通道）
     RiskContext _risk_context;
+
+    // 风控平仓后的冷却计数（跨 bar 保留，每根 bar 递减一次）
+    Map<symbol_t, int> _riskCooldown;
 
     double _initialCapital = 0.0;
     // 策略级资金

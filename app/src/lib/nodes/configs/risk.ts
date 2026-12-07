@@ -37,6 +37,7 @@ export const protectionNode: NodeRegistryEntry = {
     { key: 'r2_threshold', label: 'R²阈值', type: 'number', default: 0.5, min: 0.1, max: 0.9, step: 0.05, description: 'R² 低于阈值时触发（趋势消失）' },
     { key: 'mae_stop_loss_enabled', label: 'MAE止损开关', type: 'boolean', default: false },
     { key: 'mae_percent', label: 'MAE比例', type: 'number', default: 0.05, min: 0.01, max: 0.3, step: 0.01, unit: '%', description: '最大不利偏移比例（入场价到最低价）' },
+    { key: 'cooldown_bars', label: '平仓后冷却', type: 'number', default: 0, min: 0, max: 100, step: 1, unit: '根', description: '风控平仓后禁止重新开仓的 bar 数，0 = 不启用' },
   ],
   example: {
     stop_loss_enabled: true, stop_loss_percent: 0.05,
@@ -48,6 +49,7 @@ export const protectionNode: NodeRegistryEntry = {
     ma_stop_loss_enabled: false, ma_period: 20,
     r2_stop_loss_enabled: false, r2_period: 10, r2_threshold: 0.5,
     mae_stop_loss_enabled: false, mae_percent: 0.05,
+    cooldown_bars: 0,
   }
 }
 

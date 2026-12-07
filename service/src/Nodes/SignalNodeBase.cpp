@@ -120,21 +120,28 @@ void SignalNodeBase::publishScalar(DataContext& context, const String& symbol,
     }
 }
 
-/// 把每个标的的最终动作写进 {symbol}.signal
+/// 动作完成后应持有的方向
+int SignalNodeBase::targetFromAction(TradeAction action, int64_t curQty) {
+    switch (action) {
+    case TradeAction::BUY:
+        return (curQty < 0) ? 0 : 1;    // 买券还券 → 空仓；开多 → 持多
+    case TradeAction::SELL:
+        return (curQty > 0) ? 0 : -1;   // 平多 → 空仓；开空 → 持空
+    default:
+        return (curQty > 0) ? 1 : (curQty < 0 ? -1 : 0);
+    }
+}
+
+/// 写 {symbol}.signal：1=持多 / -1=持空 / 0=空仓
 void SignalNodeBase::writeSignals(DataContext& context,
-                                   const Map<symbol_t, TradeAction>& decisions) const {
-    // 信号值：1=买入，-1=卖出，0=持有
+                                   const Map<symbol_t, int>& targets) const {
     for (auto& symbol : _pools) {
-        int signalValue = 0;  // 默认持有
-        if (decisions.count(symbol)) {
-            auto& dec = decisions.at(symbol);
-            if (dec == TradeAction::BUY) {
-                signalValue = 1;
-            } else if (dec == TradeAction::SELL) {
-                signalValue = -1;
-            }
+        int targetDir = 0;
+        auto it = targets.find(symbol);
+        if (it != targets.end()) {
+            targetDir = it->second;
         }
-        publishScalar(context, get_symbol(symbol), "signal", (double)signalValue);
+        publishScalar(context, get_symbol(symbol), "signal", (double)targetDir);
     }
 }
 

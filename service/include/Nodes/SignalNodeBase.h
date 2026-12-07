@@ -11,7 +11,7 @@ class Server;
  *   1. 标的发现：从上游 BFS 得到信号作用的标的池
  *   2. 账户持仓读取：回测走 HistorySimulationBase，实盘走 StrategyCapital
  *   3. 做空门控：allowShort 开关 + margin_stock 可做空名单
- *   4. signal 写入：{symbol}.signal = +1 买入 / -1 卖出 / 0 保持（含 warmup 预填）
+ *   4. signal 写入：{symbol}.signal = 目标方向（+1 持多 / -1 持空 / 0 空仓，含 warmup 预填）
  *
  * 派生类只负责"算出每个标的该做什么"。
  */
@@ -40,9 +40,12 @@ protected:
     void applyNoAddOnPosition(List<Pair<symbol_t, TradeAction>>& actions,
                                const Map<symbol_t, int64_t>& held) const;
 
-    /// 把每个标的的最终动作写进 {symbol}.signal（每根 bar 一条，含 warmup 预填）
-    void writeSignals(DataContext& context,
-                      const Map<symbol_t, TradeAction>& decisions) const;
+    /// 写 {symbol}.signal（每根 bar 一条，含 warmup 预填）
+    /// 值 = 目标方向：1=持多 / -1=持空 / 0=空仓
+    void writeSignals(DataContext& context, const Map<symbol_t, int>& targets) const;
+
+    /// 动作完成后应持有的方向：BUY 平空→0 / BUY 开多→1 / SELL 平多→0 / SELL 开空→-1
+    static int targetFromAction(TradeAction action, int64_t curQty);
 
     /// 往 context 追加一条标量序列（每根 bar 一条）
     ///
