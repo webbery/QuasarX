@@ -2,6 +2,7 @@
 #include "Bridge/SIM/BacktestContext.h"
 #include "Bridge/PositionEvent.h"
 #include "Bridge/exchange.h"
+#include "AgentSubSystem.h"
 #include "BrokerSubSystem.h"
 #include "Util/FinanceDB.h"
 #include "Util/datetime.h"
@@ -233,7 +234,14 @@ bool HistorySimulationBase::OrderReport(BacktestContext* context, order_id id, c
         }
     }
 
-    context->adjustPosition(orderCtx->_order._symbol, delta, report._price, credit, marginRatio);
+    // 实际收取的费用（佣金 + 印花税）由持仓管理器按策略费率档案算出
+    TradeFees charged = context->adjustPosition(orderCtx->_order._symbol, delta, report._price,
+                                                credit, marginRatio);
+
+    // 摩擦成本累计：实际收取的费用 + 滑点绝对值
+    double slipDiff = (order._flag == 1) ? 0.0
+                                        : (report._trade_amount - (order._volume * order._price));
+    context->addFrictionCost(charged.total() + std::abs(slipDiff));
 
     // 成交计数：回测里唯一的成交落点（零成交自检依赖它，见 ComputeBacktestMetrics）
     context->recordFill();
@@ -497,16 +505,57 @@ TradeReport HistorySimulationBase::OrderMatch(const Order& order, const QuoteInf
     return report;
 }
 
-namespace {
-    double calcCommission(const TradeReport& report, const Commission& comm) {
-        if (comm._type != 0 || !comm._valid) return 0;
-        double fee = report._trade_amount * comm._ration;
-        return std::max((double)comm._min, fee);
+void HistorySimulationBase::ApplyStrategyCostProfile(BacktestContext* context) {
+    if (!context || !_server) return;
+
+    auto* strategySystem = _server->GetStrategySystem();
+    if (!strategySystem) return;
+    auto* flow = strategySystem->GetFlowSubsystem();
+    if (!flow) return;
+
+    const auto profile = flow->GetStrategyCostProfile(context->getStrategyName());
+    if (!profile._known) {
+        WARN("[CostProfile] strategy '{}' has no execution cost config, keeping built-in rates",
+             context->getStrategyName());
+        return;
     }
 
-    double calcStampTax(const TradeReport& report, const Commission& comm) {
-        if (report._side != 1 || comm._stamp == 0) return 0;
-        return report._trade_amount * comm._stamp;
+    context->applyCostProfile(profile.commissionRate(), profile.stampDutyRate(), profile.minFee());
+    INFO("[CostProfile] strategy '{}' commission={:.6f} stampDuty={:.6f} minFee={:.2f}",
+         context->getStrategyName(), profile.commissionRate(),
+         profile.stampDutyRate(), profile.minFee());
+}
+
+void HistorySimulationBase::AccrueMarginHoldingCost(BacktestContext* context, time_t curDay) {
+    if (!context || !_server) return;
+
+    MarginConfig marginCfg;
+    if (auto* broker = _server->GetBrokerSubSystem()) {
+        if (auto* capital = broker->GetStrategyCapital(context->getStrategyName())) {
+            marginCfg = capital->getMarginConfig();
+        }
+    }
+    if (marginCfg._securitiesLendingRate <= 0.0 && marginCfg._financingRate <= 0.0) {
+        return;
+    }
+
+    // 当日收盘价（原始价格体系，与每日权益快照同一套价）
+    Map<symbol_t, double> closePrices;
+    for (auto symbol : context->getSymbols()) {
+        auto org_itr = _org_csvs.find(symbol);
+        if (org_itr == _org_csvs.end() || org_itr->second.empty()) continue;
+        const auto& data = org_itr->second;
+        auto curIndex = context->getCurIndex(symbol);
+        uint32_t priceIndex = (curIndex > 0) ? curIndex - 1 : 0;
+        if (priceIndex < data.size()) {
+            closePrices[symbol] = data._close[priceIndex];
+        }
+    }
+
+    const double accrued = context->accrueMarginHoldingCost(closePrices, marginCfg, curDay);
+    if (accrued > 0.0) {
+        INFO("[MarginCost] strategy '{}' accrued {:.2} for {}",
+             context->getStrategyName(), accrued, ToString(curDay, "%Y-%m-%d"));
     }
 }
 
@@ -520,19 +569,6 @@ void HistorySimulationBase::matchOrders(BacktestContext* context, symbol_t symbo
     OrderInfo orderInfo;
     while (queue->pop(orderInfo)) {
         TradeReport report = OrderMatch(orderInfo._order->_order, *quote);
-        const auto& order = orderInfo._order->_order;
-
-        const Commission& comm = (order._side == 0) ? _buy : _sell;
-        double commission = calcCommission(report, comm);
-        double stampTax = calcStampTax(report, comm);
-        double totalCost = commission + stampTax;
-
-        double slipDiff = (order._flag == 1) ? 0.0 : (report._trade_amount - (order._volume * order._price));
-        // 资金扣减/增加已在 OrderReport → adjustPosition 中通过账本处理
-        // 旧代码的 releaseFunds 是空操作，已移除
-
-        // 累加摩擦成本（佣金 + 印花税 + 滑点绝对值）
-        context->addFrictionCost(totalCost + std::abs(slipDiff));
 
         context->addOrderReport(orderInfo._id, orderInfo._order);
 
@@ -602,6 +638,9 @@ run_id_t HistorySimulationBase::createBacktestContext(
 
     auto context = std::make_unique<BacktestContext>(runId, strategy_name);
     context->setCapital(initial_capital);
+
+    // 回测成交费用改读策略费率档案（execution 节点）
+    ApplyStrategyCostProfile(context.get());
 
     // 设置账本引用（资金统一管理）
     if (broker) {
@@ -684,6 +723,8 @@ run_id_t HistorySimulationBase::createBacktestContext(
 
     // 设置每个 symbol 的起始索引，并计算对齐后的共同 bar 数量
     size_t commonBars = std::numeric_limits<size_t>::max();
+    // 实际回放的 bar 数（含预热段）：每日快照按整段回放逐 bar 记录
+    size_t replayBars = 0;
     // 交易起点偏移：数据窗起点 → backtest.start 之间的 bar 数（取所有标的最晚值）。
     // 数据窗本身不截断，特征节点照常从窗口起点开始预热；
     // 该偏移只会作为 warmup 下限，让 Signal/Execution/Portfolio 在 start 之前不执行。
@@ -704,31 +745,41 @@ run_id_t HistorySimulationBase::createBacktestContext(
             context->setCurIndex(symbol, startIndex);
             DEBUG_INFO("Symbol {} start index: {}", get_symbol(symbol), startIndex);
 
+            // 交易窗口起点在该标的数据里的下标
+            uint32_t tradingStartIndex = startIndex;
+            bool hasTradingBar = true;
             if (rangeStart != 0) {
+                hasTradingBar = false;
                 size_t off = data.size() - startIndex;  // 默认：start 之后无数据 → 全程不交易
                 for (size_t i = startIndex; i < data.size(); ++i) {
                     if (data._datetime[i] >= rangeStart) {
                         off = i - startIndex;
+                        tradingStartIndex = static_cast<uint32_t>(i);
+                        hasTradingBar = true;
                         break;
                     }
                 }
                 tradingStartEpochs = std::max(tradingStartEpochs, off);
             }
 
-            size_t symbolBars = (data.size() > startIndex) ? (data.size() - startIndex) : 0;
-            if (rangeEnd != 0) {
-                // 有 backtest.end 时按截断后的窗口统计：进度分母必须和实际跑过的
-                // epoch 数一致，否则结束日提前收尾时进度条永远走不满。
-                // 判定与 stepForward 的推进闸门保持同一口径（bar 时间 <= 结束时间）。
-                symbolBars = 0;
-                for (size_t i = startIndex; i < data.size(); ++i) {
-                    if (data._datetime[i] > rangeEnd) break;
+            // 交易窗口内的 bar 数（进度分母 / 指标窗口长度）
+            size_t symbolBars = 0;
+            if (hasTradingBar) {
+                for (size_t i = tradingStartIndex; i < data.size(); ++i) {
+                    if (rangeEnd != 0 && data._datetime[i] > rangeEnd) break;
                     ++symbolBars;
                 }
             }
             if (symbolBars < commonBars) {
                 commonBars = symbolBars;
             }
+
+            size_t symbolReplayBars = 0;
+            for (size_t i = startIndex; i < data.size(); ++i) {
+                if (rangeEnd != 0 && data._datetime[i] > rangeEnd) break;
+                ++symbolReplayBars;
+            }
+            replayBars = std::max(replayBars, symbolReplayBars);
         } else {
             context->setCurIndex(symbol, 0);
             commonBars = 0;  // 没有数据的 symbol，共同 bar 数为 0
@@ -750,7 +801,7 @@ run_id_t HistorySimulationBase::createBacktestContext(
         commonBars = 0;  // 没有有效数据
     }
     context->setTotalBars(commonBars);
-    context->reserveDailySnapshots(commonBars);
+    context->reserveDailySnapshots(replayBars > 0 ? replayBars : commonBars);
 
     // === 加载持仓事件（分红/送股等被动事件）===
     if (FinanceDB::instance().isInitialized()) {
@@ -911,6 +962,7 @@ bool HistorySimulationBase::stepForward(BacktestContext* context) {
     }
 
     // === 跨日检测 ===
+    time_t accruedDay = 0;
     for (auto symbol : symbols) {
         const QuoteInfo* q = context->getQuote(symbol);
         if (q && q->_time > 0) {
@@ -918,9 +970,16 @@ bool HistorySimulationBase::stepForward(BacktestContext* context) {
             time_t curDay = DateOnly(q->_time);
             if (curDay != lastDay && lastDay != 0) {
                 context->onDayChange();
+                accruedDay = curDay;
             }
             context->setLastTradeDay(curDay);
         }
+    }
+
+    // === 两融持有成本计提（融券费 + 融资利息）===
+    // 放在撮合之前：当日新开的空仓不计费，当日平掉的头寸不再计费。
+    if (accruedDay != 0) {
+        AccrueMarginHoldingCost(context, accruedDay);
     }
 
     // === 持仓事件处理（分红/送股等被动事件）===
@@ -1036,18 +1095,6 @@ bool HistorySimulationBase::stepForward(BacktestContext* context) {
         } else {
             WARN("[HistorySimulationBase] No valid quote found for any symbol, skipping daily snapshot");
         }
-    }
-
-    // === 更新进度 ===
-    uint32_t maxIndex = 0;
-    for (auto symbol : symbols) {
-        uint32_t idx = context->getCurIndex(symbol);
-        if (idx > maxIndex) maxIndex = idx;
-    }
-    if (context->getTotalBars() > 0) {
-        double progress = (double)maxIndex / context->getTotalBars();
-        if (progress > 1.0) progress = 1.0;
-        context->setTotalBars(context->getTotalBars());
     }
 
     return anyMoreData;

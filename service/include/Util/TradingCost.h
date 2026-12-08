@@ -30,7 +30,7 @@ constexpr double kDefaultCommissionRate = 9e-05;   // 佣金 万0.9
 constexpr double kDefaultStampDutyRate  = 0.001;    // 卖出印花税 0.1%
 constexpr double kDefaultMinFee         = 5.0;      // 单笔最低佣金（元）
 constexpr double kDefaultSlippageRate   = 0.0005;   // 滑点 5bp
-constexpr double kDaysPerYear           = 365.0;    // 计息天数基准（同 MarginAccount）
+constexpr double kDaysPerYear           = 360.0;    // 计息天数基准（A股 360 天惯例）
 }  // namespace trading_cost
 
 /**
@@ -204,6 +204,9 @@ struct CostProfile {
         return 0.0;
     }
 
+    /// @brief 返回带指定两融费率的副本（重建持仓期费用项）
+    CostProfile WithHoldingRates(double financingRate, double securitiesLendingRate) const;
+
     /**
      * @brief 是否有持仓期费用（融资利息 / 融券费）
      */
@@ -221,6 +224,22 @@ struct CostProfile {
     double commissionRate() const {
         for (const auto& f : _tradeFees) {
             if (f._kind == CostKind::Commission) return f._rate;
+        }
+        return 0.0;
+    }
+
+    /// @brief 取印花税率（仅卖出收取）
+    double stampDutyRate() const {
+        for (const auto& f : _tradeFees) {
+            if (f._kind == CostKind::StampDuty) return f._rate;
+        }
+        return 0.0;
+    }
+
+    /// @brief 取单笔最低佣金（元）
+    double minFee() const {
+        for (const auto& f : _tradeFees) {
+            if (f._kind == CostKind::Commission) return f._min;
         }
         return 0.0;
     }

@@ -18,10 +18,11 @@ enum class CreditAction {
 
 // 信用交易（融资融券）敞口
 struct StrategyCreditState {
-    double borrowedCash = 0.0;              // 融资余额（借入现金合计）
-    Map<String, int64_t> borrowedShares;    // 融券在借数量（按标的）
-    Map<String, double> shortAvgPrice;      // 开空均价（按标的）
-    Map<String, double> financedAmount;     // 融资本金（按标的）
+    double _borrowedCash = 0.0;                 // 融资余额（借入现金合计）
+    Map<symbol_t, int64_t> _borrowedShares;     // 融券在借数量（按标的）
+    Map<symbol_t, double> _shortAvgPrice;       // 开空均价（按标的）
+    Map<symbol_t, double> _financedAmount;      // 融资本金（按标的）
+    time_t _lastAccrualDay = 0;                 // 上次计提两融持有成本的交易日
 };
 
 // FIFO 分批（持仓成本明细）
@@ -74,7 +75,7 @@ public:
         double   _cash = 0.0;         // 自有现金
         Map<symbol_t, Position> _positions;  // 聚合持仓
         LedgerLots _lots;             // FIFO 分批
-        StrategyCreditState _credit;  // 两融敞口（borrowedCash 即融资余额）
+        StrategyCreditState _credit;  // 两融敞口（_borrowedCash 即融资余额）
         double   _profit = 0.0;       // 累计已实现盈亏
         bool     _active = true;
     };
@@ -126,6 +127,8 @@ public:
     double GetBorrowedCash(const String& strategy) const;
     double GetEquity(const String& strategy) const;      // 现金 + 持仓市值 − 融资负债
     double GetMarginEquity(const String& strategy) const;
+    /// @brief 登记上次计提两融持有成本的交易日（0 = 未计提过）
+    void SetCreditAccrualDay(const String& strategy, time_t day);
 
     // ── 盈亏 ───────────────────────────────────────────────────
     void AddProfit(const String& strategy, double profit);

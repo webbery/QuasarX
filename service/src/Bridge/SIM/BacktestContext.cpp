@@ -81,8 +81,8 @@ void BacktestContext::setPosition(symbol_t symbol, int64_t qty) {
     _positionMgr.SetPosition(symbol, qty);
 }
 
-void BacktestContext::adjustPosition(symbol_t symbol, int delta, double price,
-                                     CreditAction credit, double marginRatio) {
+TradeFees BacktestContext::adjustPosition(symbol_t symbol, int delta, double price,
+                                         CreditAction credit, double marginRatio) {
     // 只有显式的融券卖出（ShortSell）才允许在无多仓时开出负仓。
     // 普通卖单（credit=None）在无持仓时仍然被拒绝 —— 现有多头回测行为不变。
     bool allowShort = (credit == CreditAction::ShortSell);
@@ -112,11 +112,35 @@ void BacktestContext::adjustPosition(symbol_t symbol, int delta, double price,
 
     // 信用敞口回写（融资余额 / 在借股数 / 开空均价）
     if (credit != CreditAction::None && filled != 0) {
-        applyCreditFill(get_symbol(symbol), credit, std::abs(filled), price, marginRatio);
+        applyCreditFill(symbol, credit, std::abs(filled), price, marginRatio);
     }
+    return fees;
 }
 
-void BacktestContext::applyCreditFill(const String& symbol, CreditAction action,
+void BacktestContext::applyCostProfile(double commissionRate, double stampDutyRate,
+                                      double minCommission) {
+    _positionMgr.SetCommission(commissionRate);
+    _positionMgr.SetStampTax(stampDutyRate);
+    _positionMgr.SetMinCommission(minCommission);
+}
+
+double BacktestContext::accrueMarginHoldingCost(const Map<symbol_t, double>& closePrices,
+                                                const MarginConfig& marginCfg,
+                                                time_t curDay) {
+    MarginAccrualResult accrued = AccrueMarginHoldingCost(
+        marginCfg, _creditState, closePrices, curDay, _lastAccrualDay);
+    if (accrued._cost._total <= 0.0) return 0.0;
+
+    // 从账本可用资金扣除：与成交扣费、分红同一条通道，
+    // 这样 getAvailableFunds() 才能看到，日权益快照才会包含它
+    if (_ledger && !_strategyNameForCapital.empty()) {
+        _ledger->UpdateAvailable(_strategyNameForCapital, -accrued._cost._total);
+    }
+    _holdingCost.Add(accrued._cost);
+    return accrued._cost._total;
+}
+
+void BacktestContext::applyCreditFill(symbol_t symbol, CreditAction action,
                                       int64_t quantity, double price, double marginRatio) {
     if (action == CreditAction::None || quantity <= 0 || price <= 0.0) {
         return;
@@ -127,14 +151,14 @@ void BacktestContext::applyCreditFill(const String& symbol, CreditAction action,
             // 融资买入：成交额按保证金比例拆成自有资金与借入现金
             double gross = static_cast<double>(quantity) * price;
             double borrowed = gross * (1.0 - std::clamp(marginRatio, 0.0, 1.0));
-            _creditState.borrowedCash += borrowed;
-            _creditState.financedAmount[symbol] += borrowed;
+            _creditState._borrowedCash += borrowed;
+            _creditState._financedAmount[symbol] += borrowed;
             break;
         }
         case CreditAction::ShortSell: {
             // 融券卖出：在借股数增加，开空均价按加权更新
-            auto& shares = _creditState.borrowedShares[symbol];
-            auto& avg = _creditState.shortAvgPrice[symbol];
+            auto& shares = _creditState._borrowedShares[symbol];
+            auto& avg = _creditState._shortAvgPrice[symbol];
             double oldValue = static_cast<double>(shares) * avg;
             shares += quantity;
             avg = (oldValue + static_cast<double>(quantity) * price) / static_cast<double>(shares);
@@ -142,14 +166,14 @@ void BacktestContext::applyCreditFill(const String& symbol, CreditAction action,
         }
         case CreditAction::ShortCover: {
             // 买入平空：归还借券，在借股数减少
-            auto itShares = _creditState.borrowedShares.find(symbol);
-            if (itShares == _creditState.borrowedShares.end()) {
+            auto itShares = _creditState._borrowedShares.find(symbol);
+            if (itShares == _creditState._borrowedShares.end()) {
                 break;
             }
             itShares->second -= quantity;
             if (itShares->second <= 0) {
-                _creditState.borrowedShares.erase(itShares);
-                _creditState.shortAvgPrice.erase(symbol);
+                _creditState._borrowedShares.erase(itShares);
+                _creditState._shortAvgPrice.erase(symbol);
             }
             break;
         }
@@ -247,6 +271,13 @@ double BacktestContext::getProgress() const {
     }
 
     double avgProgress = totalProgress / _curIndices.size();
+    // 进度只统计交易窗口内的 bar：分子扣掉预热段
+    if (_warmupEpochsHint > 0) {
+        avgProgress -= _warmupEpochsHint;
+    }
+    if (avgProgress <= 0.0) {
+        return 0.0;
+    }
     return std::min(1.0, avgProgress / _totalBars);
 }
 

@@ -67,12 +67,12 @@ bool PortfolioModel::Init(const nlohmann::json& config, const Set<symbol_t>& uni
     }
     const auto& params = config["params"];
 
-    _max_single_pct = readNumber(params, "max_single_pct", _max_single_pct);
+    _max_single_pct = read(params, "max_single_pct", _max_single_pct);
     // 旧键 max_total_pct 的语义本来就是"总敞口 Σ|w|"，保留兼容；
     // 新键 max_gross_pct 更直白，同时给出时以新键为准。
-    _max_gross_pct = readNumber(params, "max_total_pct", _max_gross_pct);
-    _max_gross_pct = readNumber(params, "max_gross_pct", _max_gross_pct);
-    _max_net_pct = readNumber(params, "max_net_pct", _max_net_pct);
+    _max_gross_pct = read(params, "max_total_pct", _max_gross_pct);
+    _max_gross_pct = read(params, "max_gross_pct", _max_gross_pct);
+    _max_net_pct = read(params, "max_net_pct", _max_net_pct);
 
     return onInit(config);
 }

@@ -83,6 +83,9 @@ public:
     /// @brief 设置印花税率（默认 0.001，仅卖出收取）
     void SetStampTax(double rate) { _stampTaxRate = rate; }
 
+    /// @brief 设置单笔最低佣金（元，默认 0 = 不设下限）
+    void SetMinCommission(double fee) { _minCommission = fee; }
+
     /// @brief 重置（用于策略重启）
     void Reset();
 
@@ -97,6 +100,7 @@ private:
     Map<symbol_t, position_t> _positions;
     double _commissionRate;  // 佣金费率
     double _stampTaxRate;    // 印花税率（仅卖出）
+    double _minCommission = 0.0;  // 单笔最低佣金（元）
 
     // T+1 控制：当日买入不能当日卖出
     Map<symbol_t, int64_t> _todayBuyQty;  // 当日买入数量

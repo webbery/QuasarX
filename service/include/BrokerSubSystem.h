@@ -116,6 +116,7 @@ enum class StatisticIndicator: char {
   // 回测有效性自检
   TradeCount,            // 成交笔数（OrderReport 累计，0 表示全程无成交）
   ZeroTrade,             // 零成交标记：1 = 零成交，风险指标为 0 属"无交易"而非"无风险"
+  HoldingCostToReturn,   // 两融持有成本/收益比 = 总持有成本 / 总收益绝对值
 };
 
 class ICommission {

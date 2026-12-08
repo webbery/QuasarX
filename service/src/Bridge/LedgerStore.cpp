@@ -252,7 +252,7 @@ StrategyCreditState LedgerStore::GetCreditState(const String& strategy) const {
 double LedgerStore::GetBorrowedCash(const String& strategy) const {
     std::lock_guard<std::mutex> lock(_mutex);
     const Account* acc = _find(strategy);
-    return acc ? acc->_credit.borrowedCash : 0.0;
+    return acc ? acc->_credit._borrowedCash : 0.0;
 }
 
 double LedgerStore::GetEquity(const String& strategy) const {
@@ -263,7 +263,7 @@ double LedgerStore::GetEquity(const String& strategy) const {
     for (const auto& [symbol, pos] : acc->_positions) {
         value += pos.getMarketValue();
     }
-    return acc->_cash + value - acc->_credit.borrowedCash;
+    return acc->_cash + value - acc->_credit._borrowedCash;
 }
 
 double LedgerStore::GetMarginEquity(const String& strategy) const {
@@ -279,7 +279,12 @@ double LedgerStore::GetMarginEquity(const String& strategy) const {
             shortValue += std::abs(pos.getMarketValue());
         }
     }
-    return acc->_cash + longValue - shortValue - acc->_credit.borrowedCash;
+    return acc->_cash + longValue - shortValue - acc->_credit._borrowedCash;
+}
+
+void LedgerStore::SetCreditAccrualDay(const String& strategy, time_t day) {
+    std::lock_guard<std::mutex> lock(_mutex);
+    _account(strategy)._credit._lastAccrualDay = day;
 }
 
 // ── 盈亏 ────────────────────────────────────────────────────────
@@ -307,19 +312,18 @@ double LedgerStore::ApplyFill(const String& strategy, const LedgerFill& fill) {
     const int64_t qty = std::abs(fill._quantity);
     const double gross = std::abs(fill.Gross());
     const double fees = gross * fill.FeeRate() + fill._tradeFees;
-    const String sym = get_symbol(fill._symbol);
 
     double cashDelta = 0.0;
 
     if (isBuy && fill._isShortCover) {
         // 买入平空：付现金并归还借券
         cashDelta = -(gross + fees);
-        auto sharesIt = acc._credit.borrowedShares.find(sym);
-        if (sharesIt != acc._credit.borrowedShares.end()) {
+        auto sharesIt = acc._credit._borrowedShares.find(fill._symbol);
+        if (sharesIt != acc._credit._borrowedShares.end()) {
             sharesIt->second -= qty;
             if (sharesIt->second <= 0) {
-                acc._credit.borrowedShares.erase(sharesIt);
-                acc._credit.shortAvgPrice.erase(sym);
+                acc._credit._borrowedShares.erase(sharesIt);
+                acc._credit._shortAvgPrice.erase(fill._symbol);
             }
         }
     } else if (isBuy) {
@@ -329,33 +333,33 @@ double LedgerStore::ApplyFill(const String& strategy, const LedgerFill& fill) {
         const double borrow = gross - own;
         cashDelta = -(own + fees);
         if (borrow > 0.0) {
-            acc._credit.borrowedCash += borrow;
-            acc._credit.financedAmount[sym] += borrow;
+            acc._credit._borrowedCash += borrow;
+            acc._credit._financedAmount[fill._symbol] += borrow;
         }
     } else if (fill._isShortSell) {
         // 融券卖出：现金进账，借券增加
         cashDelta = gross - fees;
-        auto& shares = acc._credit.borrowedShares[sym];
-        auto& avg = acc._credit.shortAvgPrice[sym];
+        auto& shares = acc._credit._borrowedShares[fill._symbol];
+        auto& avg = acc._credit._shortAvgPrice[fill._symbol];
         const double oldValue = avg * static_cast<double>(shares);
         shares += qty;
         avg = (oldValue + gross) / static_cast<double>(shares);
     } else {
         // 卖出平多：卖出所得先按比例偿还该标的的融资本金
         double repay = 0.0;
-        auto finIt = acc._credit.financedAmount.find(sym);
-        if (finIt != acc._credit.financedAmount.end() && finIt->second > 0.0) {
+        auto finIt = acc._credit._financedAmount.find(fill._symbol);
+        if (finIt != acc._credit._financedAmount.end() && finIt->second > 0.0) {
             const int64_t held = QuantityOf(acc, fill._symbol);
             if (held > 0) {
                 repay = finIt->second * static_cast<double>(qty) / static_cast<double>(held);
             }
             repay = std::min(repay, finIt->second);
-            repay = std::min(repay, acc._credit.borrowedCash);
+            repay = std::min(repay, acc._credit._borrowedCash);
             finIt->second -= repay;
             if (finIt->second <= 0.0) {
-                acc._credit.financedAmount.erase(finIt);
+                acc._credit._financedAmount.erase(finIt);
             }
-            acc._credit.borrowedCash -= repay;
+            acc._credit._borrowedCash -= repay;
         }
         cashDelta = gross - fees - repay;
     }
@@ -511,7 +515,7 @@ bool LedgerStore::Save(const String& path) const {
             double v = 0.0;
             for (const auto& [symbol, pos] : acc._positions) v += pos.getMarketValue();
             return v;
-        }() - acc._credit.borrowedCash;
+        }() - acc._credit._borrowedCash;
         item["profit"] = acc._profit;
         item["unrealized_profit"] = unrealized;
         item["total_pnl"] = acc._profit + unrealized;
@@ -544,11 +548,25 @@ bool LedgerStore::Save(const String& path) const {
         }
         item["lots"] = lots;
 
+        // 三个 Map 按 symbol_t 索引，序列化成 JSON object 时键转字符串
+        nlohmann::json borrowed = nlohmann::json::object();
+        for (const auto& [sym, qty] : acc._credit._borrowedShares) {
+            borrowed[get_symbol(sym)] = qty;
+        }
+        nlohmann::json shortAvg = nlohmann::json::object();
+        for (const auto& [sym, price] : acc._credit._shortAvgPrice) {
+            shortAvg[get_symbol(sym)] = price;
+        }
+        nlohmann::json financed = nlohmann::json::object();
+        for (const auto& [sym, amount] : acc._credit._financedAmount) {
+            financed[get_symbol(sym)] = amount;
+        }
         item["credit"] = {
-            {"borrowedCash", acc._credit.borrowedCash},
-            {"borrowedShares", acc._credit.borrowedShares},
-            {"shortAvgPrice", acc._credit.shortAvgPrice},
-            {"financedAmount", acc._credit.financedAmount},
+            {"borrowedCash", acc._credit._borrowedCash},
+            {"borrowedShares", std::move(borrowed)},
+            {"shortAvgPrice", std::move(shortAvg)},
+            {"financedAmount", std::move(financed)},
+            {"lastAccrualDay", static_cast<int64_t>(acc._credit._lastAccrualDay)},
         };
 
         accounts[name] = std::move(item);
@@ -622,21 +640,26 @@ bool LedgerStore::Load(const String& path) {
 
                 if (item.contains("credit")) {
                     const auto& credit = item["credit"];
-                    acc._credit.borrowedCash = credit.value("borrowedCash", 0.0);
+                    acc._credit._borrowedCash = credit.value("borrowedCash", 0.0);
                     if (credit.contains("borrowedShares")) {
                         for (const auto& [sym, qty] : credit["borrowedShares"].items()) {
-                            acc._credit.borrowedShares[sym] = qty.get<int64_t>();
+                            acc._credit._borrowedShares[to_symbol(sym)] = qty.get<int64_t>();
                         }
                     }
                     if (credit.contains("shortAvgPrice")) {
                         for (const auto& [sym, price] : credit["shortAvgPrice"].items()) {
-                            acc._credit.shortAvgPrice[sym] = price.get<double>();
+                            acc._credit._shortAvgPrice[to_symbol(sym)] = price.get<double>();
                         }
                     }
                     if (credit.contains("financedAmount")) {
                         for (const auto& [sym, amount] : credit["financedAmount"].items()) {
-                            acc._credit.financedAmount[sym] = amount.get<double>();
+                            acc._credit._financedAmount[to_symbol(sym)] = amount.get<double>();
                         }
+                    }
+                    // 老账本没有该字段，缺省 0（下次计提时重新登记基准日）
+                    if (credit.contains("lastAccrualDay")) {
+                        acc._credit._lastAccrualDay =
+                            static_cast<time_t>(credit.value("lastAccrualDay", (int64_t)0));
                     }
                 }
 

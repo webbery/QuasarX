@@ -508,6 +508,8 @@ StringView BrokerSubSystem::GetIndicatorName(StatisticIndicator indicator) {
 
   case StatisticIndicator::DragCostToReturn:
     return "drag_cost_to_return";
+  case StatisticIndicator::HoldingCostToReturn:
+    return "holding_cost_to_return";
 
   // CUSUM 变点检测指标
   case StatisticIndicator::CUSUMChangePoints:

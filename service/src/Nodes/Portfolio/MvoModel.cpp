@@ -103,15 +103,15 @@ bool MvoModel::onInit(const nlohmann::json& config) {
     _mean_method = readString(params, "mvo_mean_method", _mean_method);
     _cov_method = readString(params, "mvo_cov_method", _cov_method);
 
-    _risk_aversion = readNumber(params, "mvo_risk_aversion", _risk_aversion);
-    _turnover_penalty = readNumber(params, "mvo_turnover_penalty", _turnover_penalty);
-    _turnover_horizon = readNumber(params, "mvo_turnover_horizon", _turnover_horizon);
-    _cost_rate = readNumber(params, "mvo_cost_rate", _cost_rate);
-    _max_weight = readNumber(params, "mvo_max_weight", _max_weight);
-    _vol_target = readNumber(params, "mvo_vol_target", _vol_target);
-    _vol_target_enabled = readBool(params, "mvo_vol_target_enabled", _vol_target_enabled);
-    _min_samples = readInt(params, "mvo_min_samples", _min_samples);
-    _min_names = readInt(params, "mvo_min_names", _min_names);
+    _risk_aversion = read(params, "mvo_risk_aversion", _risk_aversion);
+    _turnover_penalty = read(params, "mvo_turnover_penalty", _turnover_penalty);
+    _turnover_horizon = read(params, "mvo_turnover_horizon", _turnover_horizon);
+    _cost_rate = read(params, "mvo_cost_rate", _cost_rate);
+    _max_weight = read(params, "mvo_max_weight", _max_weight);
+    _vol_target = read(params, "mvo_vol_target", _vol_target);
+    _vol_target_enabled = read(params, "mvo_vol_target_enabled", _vol_target_enabled);
+    _min_samples = read(params, "mvo_min_samples", _min_samples);
+    _min_names = read(params, "mvo_min_names", _min_names);
 
     // 分支算法参数一次性下发到估计器 —— 它们的递推状态跟配置强相关，
     // 之后每根 bar 不再 setConfig（否则每根 bar 都会重置滤波器）。

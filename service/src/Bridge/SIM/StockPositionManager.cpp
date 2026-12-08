@@ -295,6 +295,9 @@ void StockPositionManager::OnDayChange() {
 TradeFees StockPositionManager::CalcFees(double amount, bool isSell) const {
     TradeFees fees;
     fees.commission = amount * _commissionRate;
+    if (_minCommission > 0.0 && fees.commission < _minCommission) {
+        fees.commission = _minCommission;
+    }
     fees.stampTax = isSell ? (amount * _stampTaxRate) : 0.0;
     return fees;
 }

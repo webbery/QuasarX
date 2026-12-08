@@ -3,6 +3,7 @@
 #include "Bridge/exchange.h"
 #include "Bridge/SIM/StockPositionManager.h"
 #include "Bridge/LedgerStore.h"
+#include "Bridge/StrategyCapital.h"  // MarginConfig
 #include "Metric/CUSUMDetector.h"
 #include <boost/lockfree/queue.hpp>
 #include <atomic>
@@ -53,8 +54,9 @@ public:
     ///   MarginBuy —— 资金占用按保证金比例计，其余部分记为借入现金
     ///                （与 StrategyCapitalImpl::recordFill 的口径一致）。
     ///   CoverShort —— 买券还券，减少在借股数。
-    void adjustPosition(symbol_t symbol, int delta, double price,
-                        CreditAction credit = CreditAction::None, double marginRatio = 1.0);
+    /// @return 本次实际收取的费用明细（佣金 + 印花税）
+    TradeFees adjustPosition(symbol_t symbol, int delta, double price,
+                             CreditAction credit = CreditAction::None, double marginRatio = 1.0);
 
     // 资金管理（委托给账本）
     void setLedger(LedgerStore* ledger) { _ledger = ledger; }
@@ -185,13 +187,36 @@ public:
     void addFrictionCost(double cost) noexcept { _totalFrictionCost += cost; }
     double getTotalFrictionCost() const noexcept { return _totalFrictionCost; }
 
+    // === 持有期成本累计（融资利息 + 融券费）===
+    void addHoldingCost(const MarginHoldingCost& cost) noexcept { _holdingCost.Add(cost); }
+    double getTotalHoldingCost() const noexcept { return _holdingCost._total; }
+
+    /// @brief 应用策略费率档案到成交费用（佣金/印花税/最低佣金）
+    /// 回测费用改读策略 execution 节点配置，不再用持仓管理器内的固定费率。
+    void applyCostProfile(double commissionRate, double stampDutyRate, double minCommission);
+
+    /// @brief 按日计提两融持有成本（融券费 + 融资利息），并从账本可用资金扣除。
+    ///
+    /// 计提基数：
+    ///   融券费   = 在借股数 × 当日收盘价（借券市值）
+    ///   融资利息 = 借入现金余额
+    /// 计提天数：与上次计提之间的实际日历天数（跨周末、长假自然摊薄）。
+    ///
+    /// @param closePrices 当日收盘价（按标的）
+    /// @param marginCfg   策略两融配置（费率）
+    /// @param curDay      当前交易日（已归一化到零点）
+    /// @return 本次计提金额（未计提时为 0）
+    double accrueMarginHoldingCost(const Map<symbol_t, double>& closePrices,
+                                   const MarginConfig& marginCfg,
+                                   time_t curDay);
+
     // === 两融信用状态 ===
     /// @brief 获取当前信用状态（融资余额、融券在借数量等）
     const StrategyCreditState& getCreditState() const noexcept { return _creditState; }
     /// @brief 设置信用状态（从账本恢复时调用）
     void setCreditState(const StrategyCreditState& state) noexcept { _creditState = state; }
     /// @brief 应用信用成交（融资买入/融券卖出/买入平空）
-    void applyCreditFill(const String& symbol, CreditAction action, int64_t quantity,
+    void applyCreditFill(symbol_t symbol, CreditAction action, int64_t quantity,
                          double price, double marginRatio);
 
     // === CUSUM 变点检测 ===
@@ -305,6 +330,12 @@ private:
 
     // 摩擦成本累计（佣金 + 印花税 + 滑点）
     double _totalFrictionCost = 0.0;
+
+    // 持有期成本累计（融资利息 + 融券费）
+    MarginHoldingCost _holdingCost;
+
+    // 上次计提两融持有成本的交易日（日历日）
+    time_t _lastAccrualDay = 0;
 
     // 两融信用状态（融资余额、融券在借数量等）
     StrategyCreditState _creditState;

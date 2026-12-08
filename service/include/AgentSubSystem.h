@@ -92,6 +92,12 @@ public:
      */
     MarginConfig GetStrategyMarginConfig(const String& strategy) const;
 
+    /// @brief 实盘每日计提两融持有成本（融券费 + 融资利息），并从账本可用资金扣除
+    MarginHoldingCost AccrueLiveMarginHoldingCost(const String& strategy,
+                                                   const Map<symbol_t, double>& closePrices,
+                                                   const MarginConfig& marginCfg,
+                                                   time_t curDay);
+
     /**
      * @brief 设置策略的费率档案（佣金/印花税/滑点…）
      *

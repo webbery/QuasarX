@@ -8,7 +8,7 @@ namespace portfolio {
 
 bool VolatilityTargetModel::onInit(const nlohmann::json& config) {
     if (config.contains("params")) {
-        _vol_target = readNumber(config["params"], "volatility_target", _vol_target);
+        _vol_target = read(config["params"], "volatility_target", _vol_target);
     }
     return true;
 }

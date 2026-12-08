@@ -517,6 +517,15 @@ StrategyStatus StrategySubSystem::InitStrategy(const String& strategyName, const
                 if (margin.contains("securitiesLendingRate") && margin["securitiesLendingRate"].is_number()) {
                     marginConfig._securitiesLendingRate = margin["securitiesLendingRate"].get<double>();
                 }
+                // 警戒线 / 平仓线（维持担保比例）。此前从未被读取，策略侧无法调整。
+                // TODO(两融风控): 警戒线/平仓线目前只落进 MarginConfig，
+                //   尚无任何消费方做追缴/强平判断 —— 接入风控链路后再细化分档逻辑。
+                if (margin.contains("warningRatio") && margin["warningRatio"].is_number()) {
+                    marginConfig._warningRatio = margin["warningRatio"].get<double>();
+                }
+                if (margin.contains("liquidationRatio") && margin["liquidationRatio"].is_number()) {
+                    marginConfig._liquidationRatio = margin["liquidationRatio"].get<double>();
+                }
                 // 更新到 StrategyCapital（如果已经创建）
                 if (auto* capital = broker->GetStrategyCapital(strategyName)) {
                     capital->setMarginConfig(marginConfig);

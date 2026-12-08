@@ -332,7 +332,7 @@ struct DecisionSetBuilder {
         out._securitiesLendingRate = costProfile.securitiesLendingRate();
 
         // 检查是否有两融敞口
-        out._hasMargin = (creditState.borrowedCash > 0.0 || !creditState.borrowedShares.empty());
+        out._hasMargin = (creditState._borrowedCash > 0.0 || !creditState._borrowedShares.empty());
         out._marginKnown = (marginRatio > 0.0 && marginRatio <= 1.0);
 
         // 决策
@@ -373,15 +373,15 @@ struct DecisionSetBuilder {
 
         // 两融明细与日息求值（回测路径也支持）
         if (out._hasMargin && out._marginKnown) {
-            for (const auto& [symStr, shares] : creditState.borrowedShares) {
+            for (const auto& [sym, shares] : creditState._borrowedShares) {
                 if (shares <= 0) continue;
 
                 DecisionSet::MarginItem margin;
-                margin._symbol = to_symbol(symStr);
+                margin._symbol = sym;
                 margin._borrowedShares = shares;
 
-                auto avgIt = creditState.shortAvgPrice.find(symStr);
-                if (avgIt != creditState.shortAvgPrice.end()) {
+                auto avgIt = creditState._shortAvgPrice.find(sym);
+                if (avgIt != creditState._shortAvgPrice.end()) {
                     margin._shortCostPrice = avgIt->second;
                 }
 
@@ -399,12 +399,12 @@ struct DecisionSetBuilder {
                 out._totalShortFee += margin._dailyShortFee;
             }
 
-            for (const auto& [symStr, amount] : creditState.financedAmount) {
+            for (const auto& [sym, amount] : creditState._financedAmount) {
                 if (amount <= 0.0) continue;
 
                 DecisionSet::MarginItem* margin = nullptr;
                 for (auto& m : out._marginItems) {
-                    if (get_symbol(m._symbol) == symStr) {
+                    if (m._symbol == sym) {
                         margin = &m;
                         break;
                     }
@@ -412,7 +412,7 @@ struct DecisionSetBuilder {
                 if (!margin) {
                     out._marginItems.emplace_back();
                     margin = &out._marginItems.back();
-                    margin->_symbol = to_symbol(symStr);
+                    margin->_symbol = sym;
                 }
 
                 margin->_financedAmount = amount;

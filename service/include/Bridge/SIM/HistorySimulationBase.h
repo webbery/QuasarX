@@ -181,6 +181,15 @@ protected:
     TradeReport OrderMatch(const Order& order, const QuoteInfo& quote);
     void Clear();
 
+    /// @brief 把策略费率档案应用到回测上下文的成交费用
+    /// 回测费用改读策略 execution 节点配置（佣金/印花税/最低佣金）。
+    void ApplyStrategyCostProfile(BacktestContext* context);
+
+    /// @brief 跨日计提两融持有成本（融券费 + 融资利息）
+    /// @param context  回测上下文
+    /// @param curDay   当前交易日（已归一化到零点）
+    void AccrueMarginHoldingCost(BacktestContext* context, time_t curDay);
+
     // === 共同成员 ===
     String _org_path;
     nng_socket _sock;

@@ -412,9 +412,9 @@ private:
 
     ExchangeManager* _exchangeMgr = nullptr;
 
-    StrategySubSystem* _strategySystem;
-    BrokerSubSystem* _brokerSystem; //
-    RiskSubSystem* _riskSystem;
+    StrategySubSystem* _strategySystem = nullptr;
+    BrokerSubSystem* _brokerSystem = nullptr; //
+    RiskSubSystem* _riskSystem = nullptr;
 
     // 默认持仓id
     static std::multimap<std::string, ContractInfo> _markets;

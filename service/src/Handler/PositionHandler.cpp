@@ -71,10 +71,24 @@ nlohmann::json LedgerAccountToJson(const LedgerStore::Account& account) {
         lots[get_symbol(symbol)] = std::move(arr);
     }
 
+    // 信用敞口的三个 Map 按 symbol_t 索引，序列化时键转字符串
+    nlohmann::json borrowedShares = nlohmann::json::object();
+    for (const auto& [sym, qty] : account._credit._borrowedShares) {
+        borrowedShares[get_symbol(sym)] = qty;
+    }
+    nlohmann::json shortAvgPrice = nlohmann::json::object();
+    for (const auto& [sym, price] : account._credit._shortAvgPrice) {
+        shortAvgPrice[get_symbol(sym)] = price;
+    }
+    nlohmann::json financedAmount = nlohmann::json::object();
+    for (const auto& [sym, amount] : account._credit._financedAmount) {
+        financedAmount[get_symbol(sym)] = amount;
+    }
+
     return {
         {"allocated", account._allocated},
         {"cash", account._cash},
-        {"borrowedCash", account._credit.borrowedCash},
+        {"borrowedCash", account._credit._borrowedCash},
         // profit = 已实现盈亏（成交时结算）；unrealizedPnl = 浮动盈亏（按当前标记价）。
         // 以前只给 profit，读者会把"账本亏 4061"当成账户总亏损，
         // 和邮件里的"当日总收益 −23454"对不上——两者根本不是同一个口径。
@@ -83,24 +97,36 @@ nlohmann::json LedgerAccountToJson(const LedgerStore::Account& account) {
         {"totalPnl", account._profit + unrealized},
         {"active", account._active},
         {"positionValue", positionValue},
-        {"equity", account._cash + positionValue - account._credit.borrowedCash},
+        {"equity", account._cash + positionValue - account._credit._borrowedCash},
         {"positions", std::move(positions)},
         {"lots", std::move(lots)},
         {"credit", {
-            {"borrowedCash", account._credit.borrowedCash},
-            {"borrowedShares", account._credit.borrowedShares},
-            {"shortAvgPrice", account._credit.shortAvgPrice},
-            {"financedAmount", account._credit.financedAmount},
+            {"borrowedCash", account._credit._borrowedCash},
+            {"borrowedShares", std::move(borrowedShares)},
+            {"shortAvgPrice", std::move(shortAvgPrice)},
+            {"financedAmount", std::move(financedAmount)},
         }},
     };
 }
 
 nlohmann::json CreditToJson(const StrategyCreditState& credit) {
+    nlohmann::json borrowedShares = nlohmann::json::object();
+    for (const auto& [sym, qty] : credit._borrowedShares) {
+        borrowedShares[get_symbol(sym)] = qty;
+    }
+    nlohmann::json shortAvgPrice = nlohmann::json::object();
+    for (const auto& [sym, price] : credit._shortAvgPrice) {
+        shortAvgPrice[get_symbol(sym)] = price;
+    }
+    nlohmann::json financedAmount = nlohmann::json::object();
+    for (const auto& [sym, amount] : credit._financedAmount) {
+        financedAmount[get_symbol(sym)] = amount;
+    }
     return {
-        {"borrowedCash", credit.borrowedCash},
-        {"borrowedShares", credit.borrowedShares},
-        {"shortAvgPrice", credit.shortAvgPrice},
-        {"financedAmount", credit.financedAmount},
+        {"borrowedCash", credit._borrowedCash},
+        {"borrowedShares", std::move(borrowedShares)},
+        {"shortAvgPrice", std::move(shortAvgPrice)},
+        {"financedAmount", std::move(financedAmount)},
     };
 }
 

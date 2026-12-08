@@ -343,20 +343,20 @@ void StrategyHandler::post(const httplib::Request& req, httplib::Response& res) 
         auto creditState = broker->GetLedger()->GetCreditState(name);
         nlohmann::json result;
         result["name"] = name;
-        result["borrowed_cash"] = creditState.borrowedCash;
+        result["borrowed_cash"] = creditState._borrowedCash;
         nlohmann::json borrowedSharesJson = nlohmann::json::object();
-        for (const auto& [sym, qty] : creditState.borrowedShares) {
-            borrowedSharesJson[sym] = qty;
+        for (const auto& [sym, qty] : creditState._borrowedShares) {
+            borrowedSharesJson[get_symbol(sym)] = qty;
         }
         result["borrowed_shares"] = std::move(borrowedSharesJson);
         nlohmann::json shortAvgPriceJson = nlohmann::json::object();
-        for (const auto& [sym, price] : creditState.shortAvgPrice) {
-            shortAvgPriceJson[sym] = price;
+        for (const auto& [sym, price] : creditState._shortAvgPrice) {
+            shortAvgPriceJson[get_symbol(sym)] = price;
         }
         result["short_avg_price"] = std::move(shortAvgPriceJson);
         nlohmann::json financedAmountJson = nlohmann::json::object();
-        for (const auto& [sym, amount] : creditState.financedAmount) {
-            financedAmountJson[sym] = amount;
+        for (const auto& [sym, amount] : creditState._financedAmount) {
+            financedAmountJson[get_symbol(sym)] = amount;
         }
         result["financed_amount"] = std::move(financedAmountJson);
         res.status = 200;

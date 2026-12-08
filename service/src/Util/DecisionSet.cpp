@@ -56,7 +56,7 @@ DecisionSet BuildDecisionSet(
     // 池外标的账本里没有今天的收盘价，用账本的标记价（上一个已知价），
     // 与 AgentSubSystem 的盯市口径一致 —— 不给就显示"—"，不编价。
     set._holdingsKnown = holdingsKnown;
-    set._borrowedCash = creditState.borrowedCash;
+    set._borrowedCash = creditState._borrowedCash;
     if (holdingsKnown) {
         for (const auto& [sym, pos] : positions) {
             if (pos._quantity == 0) continue;
@@ -95,7 +95,7 @@ DecisionSet BuildDecisionSet(
     set._securitiesLendingRate = costProfile.securitiesLendingRate();
 
     // 检查是否有两融敞口
-    set._hasMargin = (creditState.borrowedCash > 0.0 || !creditState.borrowedShares.empty());
+    set._hasMargin = (creditState._borrowedCash > 0.0 || !creditState._borrowedShares.empty());
     set._marginKnown = (marginRatio > 0.0 && marginRatio <= 1.0);
 
     // Map 的 key 就是 symbol，这里直接按 key 取收盘价，
@@ -151,16 +151,16 @@ DecisionSet BuildDecisionSet(
     // 两融明细与日息求值
     if (set._hasMargin && set._marginKnown) {
         // 构建两融明细
-        for (const auto& [symStr, shares] : creditState.borrowedShares) {
+        for (const auto& [sym, shares] : creditState._borrowedShares) {
             if (shares <= 0) continue;
 
             DecisionSet::MarginItem margin;
-            margin._symbol = to_symbol(symStr);
+            margin._symbol = sym;
             margin._borrowedShares = shares;
 
             // 开空均价
-            auto avgIt = creditState.shortAvgPrice.find(symStr);
-            if (avgIt != creditState.shortAvgPrice.end()) {
+            auto avgIt = creditState._shortAvgPrice.find(sym);
+            if (avgIt != creditState._shortAvgPrice.end()) {
                 margin._shortCostPrice = avgIt->second;
             }
 
@@ -182,13 +182,13 @@ DecisionSet BuildDecisionSet(
         }
 
         // 融资明细（按标的）
-        for (const auto& [symStr, amount] : creditState.financedAmount) {
+        for (const auto& [sym, amount] : creditState._financedAmount) {
             if (amount <= 0.0) continue;
 
             // 找到对应的 margin item 或新建
             DecisionSet::MarginItem* margin = nullptr;
             for (auto& m : set._marginItems) {
-                if (get_symbol(m._symbol) == symStr) {
+                if (m._symbol == sym) {
                     margin = &m;
                     break;
                 }
@@ -196,7 +196,7 @@ DecisionSet BuildDecisionSet(
             if (!margin) {
                 set._marginItems.emplace_back();
                 margin = &set._marginItems.back();
-                margin->_symbol = to_symbol(symStr);
+                margin->_symbol = sym;
             }
 
             margin->_financedAmount = amount;
@@ -219,7 +219,7 @@ DecisionSet BuildDecisionSet(
         // 决策后口径：cash 用 projectedCash（决策前 available + 卖出回款 − 买入支出），
         // 否则与 portfolioValue（决策后市值）不是同一时点，分子分母口径错配。
         set._marginEquity = (projectedKnown ? projectedCash : available) + portfolioValue;
-        set._usedMargin = creditState.borrowedCash + set._totalShortValue;
+        set._usedMargin = creditState._borrowedCash + set._totalShortValue;
     }
 
     return set;

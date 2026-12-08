@@ -247,6 +247,38 @@ CostProfile FlowSubsystem::GetStrategyCostProfile(const String& strategy) const 
     return CostProfile{};
 }
 
+MarginHoldingCost FlowSubsystem::AccrueLiveMarginHoldingCost(
+    const String& strategy,
+    const Map<symbol_t, double>& closePrices,
+    const MarginConfig& marginCfg,
+    time_t curDay) {
+    auto* broker = _handle->GetBrokerSubSystem();
+    if (!broker) return {};
+    auto* ledger = broker->GetLedger();
+    if (!ledger) return {};
+
+    StrategyCreditState st = ledger->GetCreditState(strategy);
+    const time_t prevDay = st._lastAccrualDay;
+    MarginAccrualResult accrued = AccrueMarginHoldingCost(
+        marginCfg, st, closePrices, curDay, st._lastAccrualDay);
+
+    if (accrued._cost._total > 0.0) {
+        ledger->UpdateAvailable(strategy, -accrued._cost._total);
+    }
+    if (st._lastAccrualDay != prevDay) {
+        ledger->SetCreditAccrualDay(strategy, st._lastAccrualDay);
+        broker->PersistLedger();
+    }
+    if (accrued._days > 0.0) {
+        INFO("[FlowSubsystem] Strategy '{}' margin holding cost accrued: days={:.0f}, "
+             "borrowedValue={:.2f}, lendingFee={:.2f}, financingInterest={:.2f}, total={:.2f}",
+             strategy, accrued._days, accrued._cost._borrowedValue,
+             accrued._cost._lendingFee, accrued._cost._financingInterest,
+             accrued._cost._total);
+    }
+    return accrued._cost;
+}
+
 double FlowSubsystem::GetStrategyCommissionRate(const String& strategy) const {
     auto it = _flows.find(strategy);
     // 费率从档案派生；未配置费率时退回默认值（万0.9），与旧行为一致
@@ -773,6 +805,28 @@ void FlowSubsystem::ComputeBacktestMetrics(
         INFO("[Backtest] Using BacktestContext snapshots: {} days", portfolio_values.size());
     }
 
+    // 交易窗口截断：backtest.start 之前的 bar 只做特征预热；
+    // 窗口前最后一根 bar 留作基准权益，窗口内第一天的收益率才不会丢。
+    size_t windowBegin = 0;
+    if (btContext) {
+        const int warmupBars = btContext->getWarmupEpochsHint();
+        if (warmupBars > 0) {
+            windowBegin = static_cast<size_t>(warmupBars);
+            if (windowBegin > portfolio_values.size()) {
+                windowBegin = portfolio_values.size();
+            }
+        }
+    }
+    if (windowBegin > 0 && windowBegin <= portfolio_values.size()) {
+        Vector<double> windowed;
+        windowed.reserve(portfolio_values.size() - windowBegin + 1);
+        windowed.push_back(portfolio_values[windowBegin - 1]);
+        for (size_t i = windowBegin; i < portfolio_values.size(); ++i) {
+            windowed.push_back(portfolio_values[i]);
+        }
+        portfolio_values.swap(windowed);
+    }
+
     auto daily_returns = simple_daily_return(portfolio_values);
     std::vector<double> portfolio_values_std(portfolio_values.begin(), portfolio_values.end());
     double initial_capital = portfolio_values_std.empty() ? BACKTEST_INITIAL_CAPITAL : portfolio_values_std[0];
@@ -781,7 +835,16 @@ void FlowSubsystem::ComputeBacktestMetrics(
 
     if (btContext && btContext->dailySnapshotCount() > 0) {
         auto datesCopy = btContext->getDates();
-        btContext->setDailyReturns(std::move(datesCopy), Vector<double>(daily_returns.begin(), daily_returns.end()));
+        // 日期与上面的 portfolio_values 用同一个窗口切点（含基准点）
+        size_t dateBegin = windowBegin > 0 ? windowBegin - 1 : 0;
+        Vector<time_t> windowedDates;
+        if (dateBegin < datesCopy.size()) {
+            windowedDates.reserve(datesCopy.size() - dateBegin);
+            for (size_t i = dateBegin; i < datesCopy.size(); ++i) {
+                windowedDates.push_back(datesCopy[i]);
+            }
+        }
+        btContext->setDailyReturns(std::move(windowedDates), Vector<double>(daily_returns.begin(), daily_returns.end()));
     }
 
     int count = static_cast<int>(daily_returns.size());
@@ -1064,6 +1127,15 @@ void FlowSubsystem::ComputeBacktestMetrics(
         dragCostToReturn = totalFrictionCostRatio / std::abs(total_return);
     }
     flow._collections[StatisticIndicator::DragCostToReturn] = static_cast<float>(dragCostToReturn);
+
+    // === 两融持有成本指标 ===
+    double totalHoldingCost = btContext ? btContext->getTotalHoldingCost() : 0.0;
+    double holdingCostRatio = totalHoldingCost / initial_capital;
+    double holdingCostToReturn = 0.0;
+    if (std::abs(total_return) > 1e-6) {
+        holdingCostToReturn = holdingCostRatio / std::abs(total_return);
+    }
+    flow._collections[StatisticIndicator::HoldingCostToReturn] = static_cast<float>(holdingCostToReturn);
 }
 
 /**
@@ -2271,6 +2343,30 @@ void FlowSubsystem::StartDaily(const String& strategy, const Set<symbol_t>& symb
                 INFO("[StartDaily] success={}, manualTiming={}", success, manualTiming != nullptr);
 
                 if (success) {
+                    // 当日收盘价：取各标的最新一根 bar 的收盘价
+                    Map<symbol_t, double> closePrices;
+                    for (auto sym : symbols) {
+                        auto barIt = allBars.find(sym);
+                        if (barIt != allBars.end() && !barIt->second.empty()) {
+                            closePrices[sym] = barIt->second.back().close;
+                        }
+                    }
+
+                    // 两融持有成本计提：在读取资金快照之前从账本可用资金扣除
+                    MarginConfig marginCfg = GetStrategyMarginConfig(strategy);
+                    const time_t curDay = DateOnly(FromStr(asOf));
+                    double accrualDays = 1.0;
+                    {
+                        auto* broker = _handle->GetBrokerSubSystem();
+                        auto* ledger = broker ? broker->GetLedger() : nullptr;
+                        if (ledger) {
+                            const double days = MarginAccrualDays(
+                                ledger->GetCreditState(strategy)._lastAccrualDay, curDay);
+                            if (days > 0.0) accrualDays = days;
+                        }
+                    }
+                    AccrueLiveMarginHoldingCost(strategy, closePrices, marginCfg, curDay);
+
                     // 计算今日组合市值（broker 持仓 + 今日决策 → 最新收盘价估值）
                     // 同时记下今日买卖金额，供后面推演"决策后现金/总资产"——
                     // 卖出不是把钱烧掉，是把持仓市值转成现金。此前只报市值不报现金，
@@ -2351,15 +2447,6 @@ void FlowSubsystem::StartDaily(const String& strategy, const Set<symbol_t>& symb
                             creditState = broker->GetLedger()->GetCreditState(strategy);
                         }
 
-                        // 收盘价：从 allBars 取最后一根 bar 的 close
-                        Map<symbol_t, double> closePrices;
-                        for (auto sym : symbols) {
-                            auto it = allBars.find(sym);
-                            if (it != allBars.end() && !it->second.empty()) {
-                                closePrices[sym] = it->second.back().close;
-                            }
-                        }
-
                         // 账本盯市：用今天的收盘价重估持仓，并立刻落盘。
                         // 不做这一步，账本里的 current_price / equity 会一直停在上一次
                         // 写盘时的价格（实测：11-09 的账本仍用 11-06 的 44.37 / 86.60 / 32.53，
@@ -2430,20 +2517,20 @@ void FlowSubsystem::StartDaily(const String& strategy, const Set<symbol_t>& symb
                         }
 
                         // 两融配置：从策略 margin 段读取
-                        MarginConfig marginCfg = GetStrategyMarginConfig(strategy);
                         set = BuildDecisionSet(
                             strategy, asOf, fmt::format("live-{}", asOf),
                             manualTiming->getDecisions(), std::move(riskEvents),
                             allocated, available, equity, budgetKnown,
                             portfolioValue, closePrices, costPrices,
-                            GetStrategyCostProfile(strategy),
+                            GetStrategyCostProfile(strategy).WithHoldingRates(
+                                marginCfg._financingRate, marginCfg._securitiesLendingRate),
                             DecisionStatus::Completed, "",
                             creditState,
                             marginCfg._initialMarginRatio,
                             marginCfg._maintenanceMarginRatio,
                             marginCfg._warningRatio,
                             marginCfg._liquidationRatio,
-                            /*accrualDays=*/1.0,
+                            accrualDays,
                             projectedCash, projectedEquity, projectedKnown,
                             currentPositions, holdingsKnown);
 

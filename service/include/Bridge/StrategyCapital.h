@@ -1,6 +1,7 @@
 #pragma once
 #include "std_header.h"
 #include "Util/system.h"   // Position / Fill / symbol_t
+#include "Util/TradingCost.h"  // trading_cost::kDaysPerYear
 #include "Bridge/LedgerStore.h"
 #include <functional>
 #include <memory>
@@ -14,6 +15,15 @@ struct MarginConfig {
     double _warningRatio = 1.5;            // 警戒线（维持担保比例 150%）
     double _liquidationRatio = 1.3;        // 平仓线（维持担保比例 130%）
     bool _allowShort = false;              // 是否允许做空
+
+    // 两融持有成本（按日计提）。days 为实际计提天数（日历天）。
+    // 融资利息基数 = 借入现金余额；融券费基数 = 借券市值。
+    double financingInterest(double borrowedCash, double days) const {
+        return borrowedCash * _financingRate * days / trading_cost::kDaysPerYear;
+    }
+    double securitiesLendingFee(double borrowedValue, double days) const {
+        return borrowedValue * _securitiesLendingRate * days / trading_cost::kDaysPerYear;
+    }
 };
 
 // 保证金账户（管理两融相关的计算）
@@ -57,16 +67,63 @@ public:
 
     // 利息计算（按日计息）
     double calculateDailyInterest(double borrowedCash) const {
-        return borrowedCash * _config._financingRate / 365.0;
+        return _config.financingInterest(borrowedCash, 1.0);
     }
 
     double calculateDailySecuritiesFee(double borrowedValue) const {
-        return borrowedValue * _config._securitiesLendingRate / 365.0;
+        return _config.securitiesLendingFee(borrowedValue, 1.0);
     }
 
 private:
     MarginConfig _config;
 };
+
+// 两融持有成本累计（融券费 + 融资利息）
+struct MarginHoldingCost {
+    double _borrowedValue = 0.0;      // 借券市值（在借股数 × 收盘价）
+    double _lendingFee = 0.0;         // 融券费
+    double _financingInterest = 0.0;  // 融资利息
+    double _total = 0.0;              // 合计
+    void Add(const MarginHoldingCost& other);
+};
+
+/**
+ * @brief 按日计提两融持有成本（融券费 + 融资利息）
+ * 借券市值 = 在借股数 × 收盘价；融资利息基数 = 借入现金余额。
+ * borrowedShares 与 closePrices 都按 symbol_t 索引。
+ */
+MarginHoldingCost EvaluateMarginHoldingCost(const MarginConfig& cfg,
+                                            const Map<symbol_t, int64_t>& borrowedShares,
+                                            const Map<symbol_t, double>& closePrices,
+                                            double borrowedCash,
+                                            double days);
+
+// 两融持有成本计提结果
+struct MarginAccrualResult {
+    MarginHoldingCost _cost;   // 本次计提的成本
+    double _days = 0.0;        // 本次计提的实际日历天；0 = 未计提
+};
+
+/**
+ * @brief 计算两次计提日之间的实际日历天
+ * @return 上次计提日为 0 或 curDay 不晚于 lastAccrualDay 时返回 0
+ */
+inline double MarginAccrualDays(time_t lastAccrualDay, time_t curDay) {
+    if (lastAccrualDay == 0 || curDay <= lastAccrualDay) return 0.0;
+    return static_cast<double>(curDay - lastAccrualDay) / 86400.0;
+}
+
+/**
+ * @brief 按日计提两融持有成本（回测与实盘共用）
+ *
+ * lastAccrualDay 为上次计提日：0 时只登记 curDay，不计提；curDay 不晚于它时
+ * 也不计提。计提时 lastAccrualDay 更新为 curDay。
+ */
+MarginAccrualResult AccrueMarginHoldingCost(const MarginConfig& cfg,
+                                            const StrategyCreditState& creditState,
+                                            const Map<symbol_t, double>& closePrices,
+                                            time_t curDay,
+                                            time_t& lastAccrualDay);
 
 // 持仓只读快照。
 // getAll() 按值返回：调用方普遍写成 capital->getPositions().getAll()，
