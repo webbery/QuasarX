@@ -4,6 +4,7 @@
 #include "Util/datetime.h"
 #include "server.h"
 #include "Util/string_algorithm.h"
+#include "Util/TradingCost.h"
 #include "BrokerSubSystem.h"
 #include "Bridge/LedgerStore.h"
 #include "Decision.h"
@@ -179,6 +180,14 @@ String ManualTiming::renderMarginSection(const DecisionSet& set) const {
     }
 
     // 融券在借市值与日费
+    // 计提区间：跨周末/节假日时不止一天
+    const double accrualDays = set._accrualDays;
+    const String periodLabel = (accrualDays > 1.5)
+        ? fmt::format("跨 {:.0f} 天", accrualDays)
+        : String("当日");
+    const String daysText = fmt::format("{:.0f}", accrualDays);
+    const String basisText = fmt::format("{:.0f}", trading_cost::kDaysPerYear);
+
     if (set._totalShortValue > 0.0) {
         int shortCount = 0;
         for (const auto& m : set._marginItems) {
@@ -190,22 +199,23 @@ String ManualTiming::renderMarginSection(const DecisionSet& set) const {
         html += fmt::format(R"h(<span style="font-size:13px;font-weight:600;color:#581c87;">¥{:.2f}</span>)h", set._totalShortValue);
         html += "</div>";
         html += R"h(<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:rgba(255,255,255,0.6);border-radius:6px;margin-bottom:10px;">)h";
-        html += R"h(<span style="font-size:11px;color:#6b21a8;">融券费（当日）</span>)h";
+        html += fmt::format(R"h(<span style="font-size:11px;color:#6b21a8;">融券费（{}）</span>)h", periodLabel);
         html += fmt::format(R"h(<span style="font-size:13px;font-weight:600;color:#7c3aed;">¥{:.2f}</span>)h", set._totalShortFee);
         html += "</div>";
     }
 
-    // 当日两融成本（含融资利息）
+    // 本次两融成本（含融资利息）
     html += R"h(<div style="margin-top:10px;padding-top:10px;border-top:1px dashed #d8b4fe;">)h";
     html += R"h(<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:rgba(255,255,255,0.6);border-radius:6px;">)h";
-    html += R"h(<span style="font-size:11px;color:#6b21a8;">当日两融成本</span>)h";
+    html += fmt::format(R"h(<span style="font-size:11px;color:#6b21a8;">两融持有成本（{}）</span>)h", periodLabel);
     String costDetail = fmt::format("含融资利息 ¥{:.2f}", set._totalFinancingInterest);
     html += fmt::format(R"h(<span style="font-size:13px;font-weight:600;color:#7c3aed;">¥{:.2f} · {}</span>)h",
                         set._totalMarginCost, costDetail);
     html += "</div>";
+    html += R"h(<div style="font-size:11px;color:#7c3aed;margin-top:6px;">已从账户可用资金扣除；计提天数按实际日历天，跨周末与节假日一并计入。</div>)h";
     html += "</div>";
 
-    // 融券明细：把"在借市值 × 年费率 ÷ 365"写出来，读者可核对
+    // 融券明细：把"在借市值 × 年费率 × 天数 ÷ 计提基准"写出来，读者可核对
     bool hasShortDetail = false;
     for (const auto& m : set._marginItems) {
         if (m._borrowedShares <= 0) continue;
@@ -219,14 +229,14 @@ String ManualTiming::renderMarginSection(const DecisionSet& set) const {
         html += fmt::format(R"h(<span style="font-weight:600;">{}</span> · 在借 {} 股 · 开空 {:.2f} · 现价 {:.2f} · 市值 ¥{:.2f})h",
                             get_symbol(m._symbol), m._borrowedShares, m._shortCostPrice,
                             currentPrice, m._borrowedValue);
-        html += fmt::format(R"h(<span style="margin-left:8px;">融券费 = ¥{:.2f} × {:.2f}% × {} ÷ 365 = ¥{:.2f}</span>)h",
+        html += fmt::format(R"h(<span style="margin-left:8px;">融券费 = ¥{:.2f} × {:.2f}% × {} ÷ {} = ¥{:.2f}</span>)h",
                             m._borrowedValue, set._securitiesLendingRate * 100.0,
-                            fmt::format("{:.0f}", set._accrualDays), m._dailyShortFee);
+                            daysText, basisText, m._dailyShortFee);
         html += "</div>";
     }
     if (hasShortDetail) html += "</div>";
 
-    // 融资明细：融资本金 × 年利率 ÷ 365
+    // 融资明细：融资本金 × 年利率 × 天数 ÷ 计提基准
     bool hasFinancingDetail = false;
     for (const auto& m : set._marginItems) {
         if (m._financedAmount <= 0.0) continue;
@@ -235,12 +245,12 @@ String ManualTiming::renderMarginSection(const DecisionSet& set) const {
             html += R"h(<div style="font-weight:600;margin-bottom:6px;">融资明细</div>)h";
             hasFinancingDetail = true;
         }
-        html += R"h(<div style="padding:4px 10px;background:rgba(255,255,255,0.4);border-radius:4px;margin-bottom:4px;">)h";
+        html += fmt::format(R"h(<div style="padding:4px 10px;background:rgba(255,255,255,0.4);border-radius:4px;margin-bottom:4px;">)h");
         html += fmt::format(R"h(<span style="font-weight:600;">{}</span> · 融资本金 ¥{:.2f})h",
                             get_symbol(m._symbol), m._financedAmount);
-        html += fmt::format(R"h(<span style="margin-left:8px;">融资利息 = ¥{:.2f} × {:.2f}% × {} ÷ 365 = ¥{:.2f}</span>)h",
+        html += fmt::format(R"h(<span style="margin-left:8px;">融资利息 = ¥{:.2f} × {:.2f}% × {} ÷ {} = ¥{:.2f}</span>)h",
                             m._financedAmount, set._financingRate * 100.0,
-                            fmt::format("{:.0f}", set._accrualDays), m._dailyFinancingInterest);
+                            daysText, basisText, m._dailyFinancingInterest);
         html += "</div>";
     }
     if (hasFinancingDetail) html += "</div>";
@@ -965,9 +975,13 @@ void ManualTiming::SendSummaryEmail(const DecisionSet& set, const EodDebugReport
                             returnColor, returnSign, fmtMoney(std::abs(totalReturn)));
         html += "</div>";
         html += fmt::format(R"h(<div style="font-size:11px;color:#166534;">)h");
-        html += fmt::format(R"h(<span>已实现 ¥{} · 浮动 ¥{} · 摩擦 −¥{} · 两融 −¥{}</span>)h",
+        // 两融成本可能跨多天计提，标注天数，读者才知道这一项覆盖哪几天
+        String marginCostLabel = (set._accrualDays > 1.5)
+            ? fmt::format("两融（跨 {:.0f} 天）−¥{}", set._accrualDays, fmtMoney(set._totalMarginCost))
+            : fmt::format("两融 −¥{}", fmtMoney(set._totalMarginCost));
+        html += fmt::format(R"h(<span>已实现 ¥{} · 浮动 ¥{} · 摩擦 −¥{} · {}</span>)h",
                             fmtMoney(realizedPnl), fmtMoney(floatingPnl),
-                            fmtMoney(totalFriction), fmtMoney(set._totalMarginCost));
+                            fmtMoney(totalFriction), marginCostLabel);
         html += "</div></div>";
 
         if (pnlKnown) {

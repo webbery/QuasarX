@@ -174,9 +174,9 @@ struct DecisionSet {
         int64_t  _borrowedShares = 0;          // 融券在借数量
         double   _shortCostPrice = 0.0;        // 开空均价（空头的成本价）
         double   _borrowedValue = 0.0;         // 融券在借市值（按当期价）
-        double   _dailyShortFee = 0.0;         // 当日融券费（按在借市值 × 融券年费率 ÷ 365）
+        double   _dailyShortFee = 0.0;         // 融券费（按在借市值 × 融券年费率 × 计提天数 ÷ 计提基准）
         double   _financedAmount = 0.0;        // 本标的融资本金余额
-        double   _dailyFinancingInterest = 0.0;// 当日融资利息（按融资余额 × 融资年利率 ÷ 365）
+        double   _dailyFinancingInterest = 0.0;// 融资利息（按融资余额 × 融资年利率 × 计提天数 ÷ 计提基准）
     };
     Vector<MarginItem> _marginItems;
 
