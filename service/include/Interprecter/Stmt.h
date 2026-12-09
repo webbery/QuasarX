@@ -95,6 +95,12 @@ public:
     bool parse(const String& code);
     bool parse(const String& code, TradeAction action);
 
+    // 持仓提供器：held() 读取当前标的的持仓数量（正=多，负=空）
+    using PositionProvider = std::function<int64_t(const symbol_t&)>;
+    void setPositionProvider(PositionProvider provider) {
+        _positionProvider = std::move(provider);
+    }
+
     // 新增：静态类型验证（在 parse 后调用）
     // availableVars: 可用变量集合，格式为 "symbol.varname" -> ArgType
     bool validate(const Map<String, ArgType>& availableVars);
@@ -244,4 +250,7 @@ private:
     bool _hasCross: 1 = false; // 是否有截面函数
 
     std::unordered_map<String, intrinsic_function> _functions;
+
+    // held() 的持仓来源，未设置时 held() 返回 0
+    PositionProvider _positionProvider;
 };

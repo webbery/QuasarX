@@ -30,4 +30,5 @@ private:
     FormulaParser* _sellParser;
     String _buyExpression;     // 原始买入表达式（用于日志）
     String _sellExpression;    // 原始卖出表达式（用于日志）
+    bool _needPositions = false;  // 表达式里是否用了 held()
 };

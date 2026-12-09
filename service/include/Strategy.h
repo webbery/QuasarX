@@ -86,7 +86,6 @@ struct AgentStrategyInfo;
  * @brief 滑点配置结构（从 ExecuteNode 提取）
  */
 struct SlippageConfigInfo {
-    Set<contract_type> sources;          // 策略使用的数据源集合
     nlohmann::json modelConfig;   // 滑点模型 JSON 配置
 };
 

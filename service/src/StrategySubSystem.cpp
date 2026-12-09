@@ -2,6 +2,7 @@
 #include "BrokerSubSystem.h"
 #include "ExchangeManager.h"
 #include "AgentSubSystem.h"
+#include "Nodes/QuoteNode.h"
 #include "Strategy.h"
 #include "json.hpp"
 #include "server.h"
@@ -460,11 +461,20 @@ StrategyStatus StrategySubSystem::InitStrategy(const String& strategyName, const
         }
     }
 
+    // 滑点数据源：从已初始化的 QuoteInputNode 收集
+    Set<contract_type> slippageSources;
+    for (auto* node : sorted_nodes) {
+        if (auto* quoteNode = dynamic_cast<QuoteInputNode*>(node)) {
+            const auto& s = quoteNode->GetSource();
+            slippageSources.insert(s.begin(), s.end());
+        }
+    }
+
     InitStrategy(strategyName, sorted_nodes);
 
-    // 配置滑点模型（从策略解析层提取的配置）
-    if (!slippageConfig.sources.empty() && slippageConfig.modelConfig.is_object()) {
-        _handle->GetExchangeManager()->ConfigureSlippageModels(slippageConfig.sources, slippageConfig.modelConfig);
+    // 配置滑点模型
+    if (!slippageSources.empty() && slippageConfig.modelConfig.is_object()) {
+        _handle->GetExchangeManager()->ConfigureSlippageModels(slippageSources, slippageConfig.modelConfig);
     }
 
     // 解析策略级影子模式标志

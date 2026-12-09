@@ -94,6 +94,10 @@ bool SignalNode::Init(const nlohmann::json& config) {
         throw std::runtime_error(error);
     }
 
+    // 表达式里是否引用了 held()
+    _needPositions = _buyParser->getIdentifiers().count("held") > 0 ||
+                     _sellParser->getIdentifiers().count("held") > 0;
+
     return true;
 }
 
@@ -112,6 +116,17 @@ NodeProcessResult SignalNode::Process(const String& strategy, DataContext& conte
 
     // INFO("[SignalNode:{}] input args ({}): {}",
     //      _id, args.size(), boost::algorithm::join(args, ", "));
+
+    // held() 的持仓快照：每根 bar 取一次，按标的点查
+    if (_needPositions) {
+        const auto held = loadPositions(strategy);
+        auto provider = [held](const symbol_t& sym) -> int64_t {
+            auto it = held.find(sym);
+            return it == held.end() ? 0 : it->second;
+        };
+        _buyParser->setPositionProvider(provider);
+        _sellParser->setPositionProvider(provider);
+    }
 
     auto buys = _buyParser->envoke(_pools, args, context);
     auto sells = _sellParser->envoke(_pools, args, context);

@@ -307,17 +307,8 @@ List<QNode*> parse_strategy_script_v2(const nlohmann::json& content, Server* ser
             }
         }
 
-        // 收集所有 QuoteInputNode 的 source
-        Set<contract_type> sources;
-        for (auto& [id, node] : nodeMap) {
-            if (auto* quoteNode = dynamic_cast<QuoteInputNode*>(node)) {
-                auto& s = quoteNode->GetSource();
-                sources.insert(s.begin(), s.end());
-            }
-        }
-
-        if (hasSlippageConfig && !sources.empty()) {
-            outSlippageConfig->sources = std::move(sources);
+        // 滑点模型配置；数据源集合由调用方在节点 Init 之后收集
+        if (hasSlippageConfig) {
             outSlippageConfig->modelConfig = std::move(slippageConfig);
         }
     }

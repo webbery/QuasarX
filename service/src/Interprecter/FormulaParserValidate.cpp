@@ -32,8 +32,16 @@ const UnorderedSet<String>& builtinFunctionNames() {
         // 截面函数（isCrossSectionFunction）
         "topk", "bottomk", "rank", "zscore", "pct",
         "cs_count", "cs_size", "cs_median_fill",
+        // 零参状态函数
+        "held",
     };
     return names;
+}
+
+// 返回当根 bar 单个标量值的内置函数：可直接参与比较，不需要 [t] 下标
+bool isScalarFunction(const String& name) {
+    static const UnorderedSet<String> names{"cs_size", "cs_count", "held"};
+    return names.count(name) > 0;
 }
 
 // availableVars 里既有 {symbol}.{var} 全名，也有 validate(availableVars, symbols)
@@ -186,7 +194,13 @@ if (ast.name == "Primary" && ast.nodes.size() > 1) {
     }
 
     if (ast.name == "FunctionCall") {
-        // 函数调用（包括截面函数）返回时间序列
+        // 标量函数返回标量，其余函数调用（含截面函数）按时间序列处理
+        if (!ast.nodes.empty() && ast.nodes.front()->name == "Identifier") {
+            String fnName(ast.nodes.front()->token);
+            if (isScalarFunction(fnName)) {
+                return ExprType::DOUBLE_SCALAR;
+            }
+        }
         return ExprType::DOUBLE_TIMESERIES;
     }
 

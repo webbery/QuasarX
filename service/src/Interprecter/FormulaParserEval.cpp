@@ -362,6 +362,15 @@ static double sigmoid_fn(double x) {
 context_t FormulaParser::evalFunctionCall(const symbol_t& symbol, const peg::Ast& ast, DataContext& context) {
     auto funcName = String(ast.nodes[0]->token);
 
+    // held(): 当前标的的持仓方向（+1 持多 / -1 持空 / 0 空仓）
+    if (funcName == "held") {
+        if (!_positionProvider) {
+            return 0.0;
+        }
+        int64_t qty = _positionProvider(symbol);
+        return qty > 0 ? 1.0 : (qty < 0 ? -1.0 : 0.0);
+    }
+
     // ── 内置数学函数 ──────────────────────────────────────────────
     // 一元: abs, exp, log, sqrt, sigmoid
     // 二元: min, max
