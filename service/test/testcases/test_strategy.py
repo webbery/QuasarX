@@ -973,9 +973,11 @@ class TestPairTradingStrategy:
         z > 0 → 分子腿偏贵 → 空分子腿、多分母腿（A=-1, B=+1）
         z < 0 → 反之（A=+1, B=-1）
 
-        信号出现的 bar 按 |z| 落在哪个区间归类：>= entryZ 是入场、<= exitZ 是出场、
-        两者之间是死区（状态机不应动作）。本数据集 |z| 最大 3.11 < stopZ=3.5，
-        止损出场不会被这条数据触发，所以这里不单独处理。
+        signal 是目标持仓方向（+1 持多 / -1 持空 / 0 空仓），持仓期间保持不变。
+        因此只在状态跳变 bar（动作 bar）上判定：
+          0 → ±1  开仓：|z| >= entryZ，方向由 z 符号决定
+          ±1 → 0  平仓：|z| <= exitZ 或 >= stopZ
+          不变     空仓或持仓中，不产生动作
         """
         import pandas as pd
 
@@ -984,35 +986,47 @@ class TestPairTradingStrategy:
         sig_b = pd.to_numeric(df[col_b], errors="coerce").fillna(0).to_numpy()
         z_ref = pair_meta["reference"]["z"]
 
-        n = min(len(sig_a), len(z_ref))
-        entries, exits = 0, 0
+        n = min(len(sig_a), len(sig_b), len(z_ref))
+        entries, exits, holds = 0, 0, 0
+        prev_a = prev_b = 0.0
         for i in range(n):
-            if sig_a[i] == 0 and sig_b[i] == 0:
-                continue
+            a, b = sig_a[i], sig_b[i]
             z = z_ref[i]
-            if z != z:  # NaN
-                continue
-            # 入场/出场按 |z| 分区判定。不能按"信号是否与当根 z 同向"来猜：
-            # 持仓期间 z 可能穿到另一侧，此时平仓腿的方向恰好与新的 z 同向，
-            # 按方向猜会把出场误判成反向开仓。
-            az = abs(z)
-            if az >= pair_meta["entry_z"]:
-                entries += 1
-                # 入场方向由偏离度符号决定：z>0 空分子腿，z<0 多分子腿
-                expect_a = -1 if z > 0 else 1
-                assert sig_a[i] == expect_a and sig_b[i] == -expect_a, (
-                    f"bar {i}: z={z:.3f} 入场方向应为 A={expect_a:+d}/B={-expect_a:+d}，"
-                    f"实际 A={sig_a[i]:+.0f}/B={sig_b[i]:+.0f}")
-            elif az <= pair_meta["exit_z"]:
-                exits += 1
+            changed = (a != prev_a) or (b != prev_b)
+            if z != z:  # NaN：z 未就绪
+                assert not changed, (
+                    f"bar {i}: z 未就绪却出现信号跳变 A={a:+.0f}/B={b:+.0f}")
+            elif not changed:
+                # 无动作 bar：空仓（0/0）或持仓中（方向保持）
+                assert (a == 0 and b == 0) or (abs(a) == 1 and abs(b) == 1 and a == -b), (
+                    f"bar {i}: 非法信号组合 A={a:+.0f} B={b:+.0f}")
+                if a != 0:
+                    holds += 1
             else:
-                raise AssertionError(
-                    f"bar {i}: |z|={az:.3f} 落在 exitZ({pair_meta['exit_z']})~"
-                    f"entryZ({pair_meta['entry_z']}) 之间，不应产生信号"
-                    f"（A={sig_a[i]:+.0f}, B={sig_b[i]:+.0f}）")
+                # 动作 bar：两腿方向必须相反
+                assert a == -b, (
+                    f"bar {i}: 动作 bar 两腿方向必须相反，实际 A={a:+.0f} B={b:+.0f}")
+                az = abs(z)
+                if a != 0:
+                    # 开仓：|z| 越过 entryZ，方向由偏离度符号决定
+                    assert az >= pair_meta["entry_z"], (
+                        f"bar {i}: 开仓时 |z|={az:.3f} < entryZ({pair_meta['entry_z']})")
+                    expect_a = -1 if z > 0 else 1
+                    assert a == expect_a and b == -expect_a, (
+                        f"bar {i}: z={z:.3f} 入场方向应为 A={expect_a:+d}/B={-expect_a:+d}，"
+                        f"实际 A={a:+.0f}/B={b:+.0f}")
+                    entries += 1
+                else:
+                    # 平仓：|z| 回落到 exitZ 以内，或触发 stopZ 止损
+                    assert az <= pair_meta["exit_z"] or az >= pair_meta["stop_z"], (
+                        f"bar {i}: 平仓时 |z|={az:.3f}，既不在 exitZ({pair_meta['exit_z']}) "
+                        f"以内也不在 stopZ({pair_meta['stop_z']}) 上")
+                    exits += 1
+            prev_a, prev_b = a, b
 
         assert entries > 0, "整段回测没有出现过入场信号"
         assert exits > 0, "整段回测没有出现过出场信号"
+        assert holds > 0, "整段回测没有出现过持仓中的死区 bar"
 
     def test_short_leg_opens_negative_position(self, backtest_result, pair_meta, is_backtest):
         """成交层：空头腿真的开出负仓，且最终平掉

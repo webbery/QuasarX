@@ -2087,3 +2087,178 @@ class TestKeywordPrefixIdentifier:
         assert not missing, (
             f"true_value: 缺 {missing}，实际 BUY={buy}"
         )
+
+
+# ============================================================
+# TestHeldFunction: held() 读取当前持仓方向
+#
+# held() 返回当前标的的持仓方向：+1 持多 / -1 持空 / 0 空仓。
+# SignalNode 每根 bar 注入一次持仓快照（读上一根 bar 成交后的真实持仓），
+# 其它节点没有持仓来源，held() 恒为 0。
+# 断言落在 SignalNode 的 .signal（目标持仓方向）上。
+# ============================================================
+
+HELD_SYMBOL = "sz.900013"   # prepare.py 预灌进 margin_stock，可做空
+HELD_DEBUG_LABEL = "debug_held"
+HELD_FORMULA_DEBUG_LABEL = "debug_held_formula"
+
+
+def _build_held_strategy(strategy_id, buy_expr, sell_expr, *, allow_short=False,
+                         symbol=HELD_SYMBOL):
+    """Input → Signal(buy, sell) → Portfolio → Execution，Debug 旁挂在 Signal 后面"""
+    builder = (StrategyBuilder(
+                   strategy_id,
+                   f"held()测试_{strategy_id}",
+                   description="held() 读取当前持仓方向",
+                   capital=100000,
+                   backtest={
+                       "start": SIGNAL_LOGIC_START.strftime("%Y-%m-%d"),
+                       "end": (SIGNAL_LOGIC_START
+                               + timedelta(days=SIGNAL_LOGIC_N_BARS * 2)).strftime("%Y-%m-%d"),
+                   },
+                   source="A_hfq",
+                   margin={"allowShort": allow_short})
+               .input("1", symbol=symbol, label="行情", fields=("close",))
+               .signal("2", symbol, label="信号", buy=buy_expr, sell=sell_expr,
+                       allow_short=allow_short)
+               .portfolio("3", label="组合", position_ratio=1.0, allow_short=allow_short)
+               .execution("4", label="执行", params={
+                   "commission": P.number(0.0),
+                   "stampDuty": P.number(0.0),
+                   "slippage": P.number(0.0),
+                   "type": P.select(1),
+               })
+               .debug("5", HELD_DEBUG_LABEL)
+               .connect("1", "2", prop="close")
+               .connect("2", "3")
+               .connect("3", "4")
+               .connect("2", "5"))
+    return builder.build()
+
+
+def _build_held_formula_strategy(strategy_id, expression, symbol=HELD_SYMBOL):
+    """Input → FormulaNode(expression) → DebugNode，另挂一条不交易的 Signal 链"""
+    builder = (StrategyBuilder(
+                   strategy_id,
+                   f"held()公式测试_{strategy_id}",
+                   description="held() 在非 Signal 节点的取值",
+                   backtest={
+                       "start": SIGNAL_LOGIC_START.strftime("%Y-%m-%d"),
+                       "end": (SIGNAL_LOGIC_START
+                               + timedelta(days=SIGNAL_LOGIC_N_BARS * 2)).strftime("%Y-%m-%d"),
+                   },
+                   source="A_hfq")
+               .input("1", symbol=symbol, label="行情", fields=("close",))
+               .formula("2", expression, label="held_probe")
+               .debug("3", HELD_FORMULA_DEBUG_LABEL)
+               .signal("4", symbol, label="信号", buy="false", sell="false")
+               .portfolio("5", label="组合")
+               .execution("6", label="执行")
+               .connect("1", "2", prop="close")
+               .connect("2", "3")
+               .connect("1", "4", prop="close")
+               .connect("4", "5")
+               .connect("5", "6"))
+    return builder.build()
+
+
+def _held_backtest(strategy_id, buy_expr, sell_expr, headers, *, allow_short=False):
+    strategy = _build_held_strategy(strategy_id, buy_expr, sell_expr,
+                                    allow_short=allow_short)
+    r = requests.post(f"{BASE_URL}/backtest",
+                      json={"script": json.dumps(strategy), "validate": False},
+                      headers=headers, verify=VERIFY_SSL, timeout=1800)
+    if r.status_code != 200:
+        return {"status": "error", "error": f"HTTP {r.status_code}: {r.text[:300]}"}
+    return {"status": "ok", "result": r.json()}
+
+
+def _held_signal_series(strategy_id, symbol=HELD_SYMBOL):
+    """读 Debug CSV 的 {symbol}.signal 序列（目标持仓方向）"""
+    df = read_debug_csv(strategy_id, HELD_DEBUG_LABEL)
+    col = f"{symbol}.signal"
+    assert col in df.columns, f"CSV 缺少 {col}，实际列: {list(df.columns)}"
+    return pd.to_numeric(df[col], errors="coerce").fillna(0).to_numpy()
+
+
+def _count_transitions(series):
+    """序列里相邻值不同的次数"""
+    return int(sum(1 for i in range(1, len(series)) if series[i] != series[i - 1]))
+
+
+class TestHeldFunction:
+    """held() 读取当前持仓方向（+1 持多 / -1 持空 / 0 空仓）
+
+    断言落在 SignalNode 的 .signal（目标持仓方向）上：
+    buy/sell 表达式命中 → 目标方向 → .signal。
+    """
+
+    def test_held_long_cycle(self, signal_headers):
+        """held() == 0 时开多，持仓后不再命中 → 目标回落到 0（平仓）
+
+        序列应呈 +1/0 交替。若 held() 恒返回 0（持仓快照没注入），buy 永远命中，
+        序列恒为 +1，本用例即可捕获该回归。
+        """
+        resp = _held_backtest("held_long_cycle", "held() == 0", "false", signal_headers)
+        assert resp["status"] == "ok", resp.get("error")
+        sig = _held_signal_series("held_long_cycle")
+        values = sorted(set(np.unique(sig).tolist()))
+        assert values == [0.0, 1.0], (
+            f"held()==0 应产生 +1/0 交替的目标方向，实际取值集合={values}")
+        assert _count_transitions(sig) >= 2, (
+            f"held()==0 未形成开仓-平仓往返，目标方向序列无跳变: {sig[:20]}")
+
+    def test_held_short_cycle(self, signal_headers):
+        """held() == 0 时开空，持仓后不再命中 → 目标回落到 0（平空）
+
+        标的必须在 margin_stock 名单内（prepare.py 预灌），否则目标 -1 被降级为 0。
+        """
+        resp = _held_backtest("held_short_cycle", "false", "held() == 0",
+                              signal_headers, allow_short=True)
+        assert resp["status"] == "ok", resp.get("error")
+        sig = _held_signal_series("held_short_cycle")
+        values = sorted(set(np.unique(sig).tolist()))
+        assert values == [-1.0, 0.0], (
+            f"held()==0 应产生 -1/0 交替的目标方向，实际取值集合={values}。"
+            f"若只有 0，可能是标的不在 margin_stock 名单（目标 -1 被降级为 0），"
+            f"或 held() 没读到空头持仓")
+        assert _count_transitions(sig) >= 2, (
+            f"held()==0 未形成开空-平空往返，目标方向序列无跳变: {sig[:20]}")
+
+    def test_held_distinguishes_long_and_short(self, signal_headers):
+        """held() 能区分持多（+1）与空仓（0）
+
+        buy = held()==0 → 目标 +1；sell = held()==1 → 目标 -1。
+        空仓时 buy 命中，持多时 sell 命中，两个分支交替出现。
+        """
+        resp = _held_backtest("held_long_short", "held() == 0", "held() == 1",
+                              signal_headers, allow_short=True)
+        assert resp["status"] == "ok", resp.get("error")
+        sig = _held_signal_series("held_long_short")
+        values = set(np.unique(sig).tolist())
+        assert {-1.0, 1.0} <= values, (
+            f"held() 应能区分持多(+1)与持空(-1)，实际取值集合={sorted(values)}")
+        first_long = int(np.argmax(sig == 1.0))
+        first_short = int(np.argmax(sig == -1.0))
+        assert first_long < first_short, (
+            f"应先持多再转空，实际首次 +1 在 bar {first_long}、首次 -1 在 bar {first_short}")
+
+    def test_held_zero_outside_signal_node(self, signal_headers):
+        """非 Signal 节点没有持仓来源，held() 恒为 0
+
+        FormulaNode 的表达式 held() + 1 在每根 bar 都应等于 1。
+        """
+        strategy = _build_held_formula_strategy("held_formula", "held() + 1")
+        r = requests.post(f"{BASE_URL}/backtest",
+                          json={"script": json.dumps(strategy), "validate": False},
+                          headers=signal_headers, verify=VERIFY_SSL, timeout=1800)
+        assert r.status_code == 200, f"回测失败: {r.status_code} {r.text[:300]}"
+
+        df = read_debug_csv("held_formula", HELD_FORMULA_DEBUG_LABEL)
+        col = f"{HELD_SYMBOL}.held_probe"
+        assert col in df.columns, f"CSV 缺少 {col}，实际列: {list(df.columns)}"
+        series = pd.to_numeric(df[col], errors="coerce")
+        assert len(series) > 0, "公式输出为空"
+        assert (series == 1.0).all(), (
+            f"非 Signal 节点的 held() 应恒为 0（表达式 held()+1 恒等于 1），"
+            f"实际取值: {sorted(set(series.tolist()))}")
