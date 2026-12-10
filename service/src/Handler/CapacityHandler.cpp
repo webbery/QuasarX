@@ -58,9 +58,10 @@ void CapacityHandler::post(const httplib::Request& req, httplib::Response& res) 
     //   turnover_market_share: 市占率 = 订单成交额 / ADTV（默认，跨价格带更稳定）
     //   volume_market_share:   市占率 = 订单股数 / ADV（保持旧实现行为）
     String method_str = params.value("method", "turnover_market_share");
-    CapacityMethod method = (method_str == "volume_market_share")
-        ? CapacityMethod::VOLUME_MARKET_SHARE
-        : CapacityMethod::TURNOVER_MARKET_SHARE;
+    CapacityMethod method = capacityMethodFromString(method_str);
+    if (method_str != "turnover_market_share" && method_str != "volume_market_share") {
+        WARN("[Capacity] 非法 method '{}'，回退为 {}", method_str, capacityMethodToString(method));
+    }
 
     // ── 2. 加载策略 JSON ─────────────────────────────────────
 
@@ -291,7 +292,7 @@ void CapacityHandler::post(const httplib::Request& req, httplib::Response& res) 
 
     nlohmann::json result;
     result["strategy"] = strategyName;
-    result["method"] = method_str;
+    result["method"] = capacityMethodToString(method);
     result["method_description"] = (method == CapacityMethod::TURNOVER_MARKET_SHARE)
         ? "市占率 = 订单成交额 / 日均成交额(ADTV)"
         : "市占率 = 订单股数 / 日均成交量(ADV)";
