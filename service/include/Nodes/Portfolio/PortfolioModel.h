@@ -164,9 +164,9 @@ protected:
     virtual bool capsOnOutput() const { return true; }
 
     SizingMethod _method = SizingMethod::Equal;
-    float _max_single_pct = 1.0;   // 单腿上限（默认不限制）
-    float _max_gross_pct  = 1.0;   // 总敞口上限 Σ|w|（默认不限制）
-    float _max_net_pct    = 0.0;   // 净敞口上限 |Σ dir·w|，0 = 不限制
+    double _max_single_pct = 1.0;   // 单腿上限（默认不限制）
+    double _max_gross_pct  = 1.0;   // 总敞口上限 Σ|w|（默认不限制）
+    double _max_net_pct    = 0.0;   // 净敞口上限 |Σ dir·w|，0 = 不限制
 };
 
 /// 工厂：按方法创建对应的模型（只创建被选中的那一个）

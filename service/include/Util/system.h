@@ -588,6 +588,9 @@ T read(const nlohmann::json& params, const char* key, T dflt) {
     if constexpr (std::is_same_v<T, double>) {
         return readNumber(params, key, dflt);
     }
+    else if constexpr (std::is_same_v<T, float>) {
+        return static_cast<float>(readNumber(params, key, dflt));
+    }
     else if constexpr (std::is_same_v<T, int>) {
         return readInt(params, key, dflt);
     }

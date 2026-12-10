@@ -125,7 +125,7 @@ Map<symbol_t, double> PortfolioModel::applyCaps(Map<symbol_t, double> weights,
 
     double gross = 0.0;
     for (auto& [symbol, w] : weights) {
-        w = std::min(float(w), _max_single_pct);
+        w = std::min(w, _max_single_pct);
         gross += w;
     }
 
