@@ -13,9 +13,6 @@ EMDNode::EMDNode(Server* server)
       _computeEnergyVelocity(false), _computeVolumeRegime(false), _fillmode(WarmupFillType::FillNan) {}
 
 bool EMDNode::Init(const nlohmann::json& config) {
-    _rollingIMFs.clear();
-    // (旧 _rollingInitialized 已删除: stored.empty() 检查已足够)
-
     _label = (String)config["label"];
 
     // 解析算法类型
@@ -154,10 +151,19 @@ bool EMDNode::Init(const nlohmann::json& config) {
     // 不同 inputKey 对应的 entry, 关键不变量是"不再有 operator[] 的隐式 insert",
     // 否则 std::unordered_map 的 rehash 会破坏并发安全.
     // 注: Map = std::map (USE_PMR 未定义), std::map 没有 reserve(), 直接 emplace.
+    _rollingIMFs.clear();
     for (const auto& [k, _] : _params) {
         _rollingIMFs.emplace(k, Vector<Vector<double>>{});
     }
     return true;
+}
+
+// 重置滚动分解的持久状态
+void EMDNode::Prepare(const String& strategy, DataContext& context) {
+    _rollingIMFs.clear();
+    for (const auto& [k, _] : _params) {
+        _rollingIMFs.emplace(k, Vector<Vector<double>>{});
+    }
 }
 
 // 对单个输入序列执行 EMD（全局或滚动）
@@ -279,10 +285,12 @@ Vector<double> EMDNode::computeEnergyVelocity(const Vector<Vector<double>>& imfs
 // 计算 volume_regime: |IMF_low| / volume (最低频 IMF 能量占比)
 Vector<double> EMDNode::computeVolumeRegime(const Vector<Vector<double>>& imfs,
                                              const Vector<double>& volume, int window) const {
-    const int n = static_cast<int>(imfs[0].size());
-    Vector<double> result(n, 0.0);
+    if (imfs.empty() || imfs.front().empty()) return Vector<double>{};
 
-    if (imfs.empty()) return result;
+    const int n = static_cast<int>(imfs.front().size());
+    if (static_cast<int>(volume.size()) != n) return Vector<double>{};
+
+    Vector<double> result(n, 0.0);
 
     // 最低频 IMF 是最后一个
     const auto& imf_low = imfs.back();
@@ -526,6 +534,10 @@ NodeProcessResult EMDNode::processSymbol(const String& inputKey, DataContext& co
         // _rollingIMFs 在 Init 已预填该 key (空 entry), 此处取到的 ref 不会触发 map insert
         auto& stored = _rollingIMFs.at(inputKey);
 
+        // 滚动状态必须与当前输入长度对齐
+        assert(stored.empty() ||
+               static_cast<int>(stored.front().size()) == n - 1);
+
         if (stored.empty()) {
             // 首次：计算全部位置（bootstrap）
             Vector<Vector<double>> imfs;
@@ -597,10 +609,11 @@ NodeProcessResult EMDNode::processSymbol(const String& inputKey, DataContext& co
     const Vector<Vector<double>>& imfs = *out._imfs_view;
 
     // 计算衍生特征（如果启用）：返回值是现算的新序列，发布时直接 move 进 context
+    int window = _windowSize > 0 ? _windowSize : 20;
     EMD_PERF_SPLIT(auto derivedStart = PerfClock::now();)
     if (_computeEnergyVelocity) {
         out._energy_velocity =
-            computeEnergyVelocity(imfs, _windowSize > 0 ? _windowSize : 20);
+            computeEnergyVelocity(imfs, window);
     }
     if (_computeVolumeRegime) {
         // 从当前 inputKey 推导同 symbol 的 volume key
@@ -608,7 +621,7 @@ NodeProcessResult EMDNode::processSymbol(const String& inputKey, DataContext& co
         try {
             const auto& vol = context.get<Vector<double>>(volKey);
             out._volume_regime =
-                computeVolumeRegime(imfs, vol, _windowSize > 0 ? _windowSize : 20);
+                computeVolumeRegime(imfs, vol, window);
             out._has_volume_regime = true;
         } catch (...) {
             WARN("EMDNode: volume_regime requested but no volume input found for {}", prefix);
