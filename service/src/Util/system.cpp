@@ -54,13 +54,28 @@
 // 传入 params 节点本身（即 config["params"]），不是整个 config。
 namespace {
     const nlohmann::json* findValue(const nlohmann::json& params, const char* key) {
-        if (!params.contains(key)) {
+        if (!params.is_object() || !params.contains(key)) {
             return nullptr;
         }
         const auto& node = params[key];
-        return (node.is_object() && node.contains("value")) ? &node["value"] : nullptr;
+        if (node.is_object()) {
+            return node.contains("value") ? &node["value"] : nullptr;
+        }
+        return &node;
     }
-} 
+}
+
+/// 安全取嵌套配置对象：键缺失、父级不是对象、值不是对象时返回空对象
+nlohmann::json nested(const nlohmann::json& parent, const char* key) {
+    if (!parent.is_object()) {
+        return nlohmann::json::object();
+    }
+    auto it = parent.find(key);
+    if (it == parent.end() || !it->is_object()) {
+        return nlohmann::json::object();
+    }
+    return *it;
+}
 
 std::filesystem::path utf8Path(const String& utf8) {
 #ifdef _WIN32

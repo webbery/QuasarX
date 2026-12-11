@@ -384,8 +384,7 @@ def protection_node(nid, *, label="风控保护", stop_loss=None, take_profit=No
         stop_loss={"enabled": True, "percent": 0.05}
         atr_stop_loss={"enabled": True, "period": 20, "multiplier": 2.0}
 
-    服务端还支持中文扁平格式（"止损开关"）和英文扁平格式
-    （"stop_loss_enabled"），这里统一产出嵌套格式。
+    服务端支持嵌套格式和扁平格式（"stop_loss_enabled"），这里统一产出嵌套格式。
     """
     params = {}
     for key, spec in (("stop_loss", stop_loss),

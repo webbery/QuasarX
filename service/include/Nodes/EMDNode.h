@@ -2,10 +2,6 @@
 #include "StrategyNode.h"
 
 // ── EMD 内部耗时拆分（诊断用，非正式指标）──
-// 只回答一个问题：EMD 节点的总耗时里，OMP 并行段 / 派生特征计算 / 串行发布
-// 各占多少。与 GRAPH_PERF 共用一个编译开关：Release + ENABLE_GRAPH_PERF 时保留，
-// 其它情况编译为空、零开销。诊断期结束后这三块代码连同成员整段删掉即可，
-// 不影响任何业务逻辑。
 #if defined(_DEBUG) || defined(ENABLE_GRAPH_PERF)
     #define EMD_PERF_SPLIT(...) __VA_ARGS__
 #else
@@ -47,31 +43,16 @@ public:
 
 private:
     // 单个 symbol 的计算结果（并行区内只写自己的槽位，不碰 DataContext）
-    //
-    // 为什么必须这样拆：DataContext::add() 会经 AppendEpochValue 往
-    // _lastWriteEpoch (std::map) 插入新 key，没有任何同步。EMD 的预热 NaN 占位
-    // 写是这些 key 的首次 add，多线程并发 insert 会破坏红黑树，实测崩溃栈为
-    // _Rb_tree_insert_and_rebalance / local_Rb_tree_rotate_left。
-    // 因此并行区只产出结果，context 的 set/add 全部留到并行区之后串行做。
     struct SymbolOutput {
         String _prefix;                       // "{symbol}." ；空 = 未匹配到 symbol
         bool _warmup = false;                 // 预热期：按 NaN 占位路径发布
         bool _publish = false;                // 是否发布正式输出（分解失败/Skip 时不发布）
-        // nimf 输出。滚动模式指向 _rollingIMFs 里的持久状态：每 epoch 只在尾部追加
-        // 一个值，整段历史（~n × numIMFs）不必再拷一份，发布完下一 epoch 继续用。
-        // 全局模式没有持久状态可指，持有本 epoch 的分解结果，发布时直接 move 进 context。
+        // nimf 输出。滚动模式指向 _rollingIMFs 里的持久状态；全局模式持有本 epoch 的分解结果
         const Vector<Vector<double>>* _imfs_view = nullptr;
         Vector<Vector<double>> _imfs_owned;
         bool _imfs_movable = false;           // true: _imfs_view 指向 _imfs_owned，可 move
 
-        // 滚动模式的增量发布标志。
-        //
-        // 旧实现每 epoch 把 _rollingIMFs 里的整段历史拷进 context（O(n) 拷贝 +
-        // 每 epoch 一次尺寸变大的 realloc），整轮下来是 O(n²)。改为：
-        //   - bootstrap 那一次整段 set；
-        //   - 之后每 epoch 只 add 本 epoch 新算出的那一个值。
-        // 序列长度与内容与旧实现逐元素一致（长度始终等于已到 bar 数），
-        // 但每 epoch 的写入成本从 O(n) 降到 O(1)。
+        // 滚动模式的增量发布标志：bootstrap 整段 set，之后每 epoch 只 add 一个新值
         bool _imfs_incremental = false;        // true: 本 epoch 只新增 1 个值，走 add
         Vector<double> _imfs_new;              // 增量模式下每个 IMF 本 epoch 的新值
 

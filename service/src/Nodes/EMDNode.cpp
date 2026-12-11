@@ -5,6 +5,7 @@
 #include "Algorithms/VMD.h"
 #include "server.h"
 #include "Util/log.h"
+#include "Util/system.h"
 #include "boost/algorithm/string.hpp"
 
 EMDNode::EMDNode(Server* server)
@@ -13,10 +14,11 @@ EMDNode::EMDNode(Server* server)
       _computeEnergyVelocity(false), _computeVolumeRegime(false), _fillmode(WarmupFillType::FillNan) {}
 
 bool EMDNode::Init(const nlohmann::json& config) {
-    _label = (String)config["label"];
+    _label = read<String>(config, "label", "");
+    auto params = nested(config, "params");
 
     // 解析算法类型
-    String methodStr = config["params"]["method"]["value"].get<String>();
+    String methodStr = read<String>(params, "method", "emd");
     boost::algorithm::to_lower(methodStr);
     if (methodStr == "ceemdan") {
         _method = EMDMethod::CEEMDAN;
@@ -26,32 +28,28 @@ bool EMDNode::Init(const nlohmann::json& config) {
         _method = EMDMethod::EMD;
     }
 
-    _numIMFs = config["params"]["numIMFs"]["value"].get<int>();
+    _numIMFs = read<int>(params, "numIMFs", 0);
     if (_numIMFs < 1 || _numIMFs > 20) {
         throw std::runtime_error("EMD numIMFs must be between 1 and 20, got: " + std::to_string(_numIMFs));
     }
 
-    // 滚动窗口大小：0 = 全序列一次分解，>0 = 滚动窗口 EMD
-    if (config["params"].contains("windowSize")) {
-        _windowSize = config["params"]["windowSize"]["value"].get<int>();
-    }
+    // 滚动窗口大小
+    _windowSize = read<int>(params, "windowSize", 0);
     if (_windowSize < 0 || (_windowSize > 0 && _windowSize < 30)) {
         throw std::runtime_error("EMD windowSize must be 0 (global) or >= 30, got: " + std::to_string(_windowSize));
     }
 
-    // 衍生特征开关（由前端 JSON 控制）
-    _computeEnergyVelocity = config["params"].contains("energyVelocityLabel") &&
-                             !config["params"]["energyVelocityLabel"]["value"].get<String>().empty();
-    _computeVolumeRegime = config["params"].contains("volumeRegimeLabel") &&
-                           !config["params"]["volumeRegimeLabel"]["value"].get<String>().empty();
+    // 衍生特征开关
+    _computeEnergyVelocity = !read<String>(params, "energyVelocityLabel", "").empty();
+    _computeVolumeRegime = !read<String>(params, "volumeRegimeLabel", "").empty();
 
     // CEEMDAN 专属参数
     if (_method == EMDMethod::CEEMDAN) {
-        _ensembles = config["params"]["ensembles"]["value"].get<int>();
+        _ensembles = read<int>(params, "ensembles", 0);
         if (_ensembles < 10 || _ensembles > 200) {
             throw std::runtime_error("CEEMDAN ensembles must be between 10 and 200, got: " + std::to_string(_ensembles));
         }
-        _noiseStd = config["params"]["noiseStd"]["value"].get<double>();
+        _noiseStd = read<double>(params, "noiseStd", 0.0);
         if (_noiseStd < 0.01 || _noiseStd > 1.0) {
             throw std::runtime_error("CEEMDAN noiseStd must be between 0.01 and 1.0, got: " + std::to_string(_noiseStd));
         }
@@ -59,42 +57,40 @@ bool EMDNode::Init(const nlohmann::json& config) {
 
     // VMD 专属参数
     if (_method == EMDMethod::VMD) {
-        _alpha = config["params"]["alpha"]["value"].get<double>();
+        _alpha = read<double>(params, "alpha", 0.0);
         if (_alpha < 100 || _alpha > 10000) {
             throw std::runtime_error("VMD alpha must be between 100 and 10000, got: " + std::to_string(_alpha));
         }
-        _tau = config["params"]["tau"]["value"].get<double>();
+        _tau = read<double>(params, "tau", _tau);
         if (_tau < 0.0 || _tau > 1.0) {
             throw std::runtime_error("VMD tau must be between 0 and 1, got: " + std::to_string(_tau));
         }
-        _tol = config["params"]["tol"]["value"].get<double>();
+        _tol = read<double>(params, "tol", _tol);
         if (_tol < 1e-9 || _tol > 1e-3) {
             throw std::runtime_error("VMD tol must be between 1e-9 and 1e-3, got: " + std::to_string(_tol));
         }
     }
 
-    // BFS 上游发现 symbol 列表，用于 per-symbol 输出注册
+    // 上游 symbol 列表
     auto symbolSet = discoverUpstreamSymbols();
     if (symbolSet.empty()) {
         WARN("EMDNode: no upstream symbols found");
         return false;
     }
-    // 缓存 "sz.000423." 形式的 prefix 集合，Process 中按 inputKey 前缀匹配
+    // symbol prefix 集合，Process 中按 inputKey 前缀匹配
     _symbolPrefixes.clear();
     for (auto sym : symbolSet) {
         _symbolPrefixes.insert(get_symbol(sym) + ".");
     }
 
-    // 解析实际 edge 连接的输入，确定需要分解的数据字段（如 "volume"）
-    // resolveInputConnections() 从 sourceHandle 提取数据名（如 "1-volume" → "volume"）
+    // 实际 edge 连接的输入字段
     auto resolvedInputs = resolveInputConnections();
     Set<String> connectedFields;
     for (auto& [dataName, contextKey] : resolvedInputs) {
         connectedFields.insert(dataName);
     }
 
-    // 从上游节点的全部输出中，筛选出已连接字段的所有 symbol 的 context key
-    // 例：连接了 "volume" → 收集 sz.800001.volume, sh.600519.volume, ...
+    // 已连接字段的所有 symbol 的 context key
     for (auto& item : _ins) {
         auto input_names = item.second->out_elements();
         for (auto& [key, type] : input_names) {
@@ -109,7 +105,7 @@ bool EMDNode::Init(const nlohmann::json& config) {
         }
     }
 
-    // 从实际连接中找出 volume 数据的 context key
+    // volume 数据的 context key
     if (_computeVolumeRegime) {
         for (auto& [dataName, contextKey] : resolvedInputs) {
             if (dataName == "volume") {
@@ -147,10 +143,7 @@ bool EMDNode::Init(const nlohmann::json& config) {
          _label, methodName, _numIMFs, _windowSize > 0 ? std::to_string(_windowSize) : "global",
          _params.size());
 
-    // 预填 _rollingIMFs 所有 key (空 Vector 即可): Process 在 OMP 中并发写
-    // 不同 inputKey 对应的 entry, 关键不变量是"不再有 operator[] 的隐式 insert",
-    // 否则 std::unordered_map 的 rehash 会破坏并发安全.
-    // 注: Map = std::map (USE_PMR 未定义), std::map 没有 reserve(), 直接 emplace.
+    // 预填 _rollingIMFs 所有 key（空 Vector）：Process 在 OMP 中并发写各 inputKey 的 entry
     _rollingIMFs.clear();
     for (const auto& [k, _] : _params) {
         _rollingIMFs.emplace(k, Vector<Vector<double>>{});
@@ -203,7 +196,7 @@ bool EMDNode::decomposeOne(const Vector<double>& input_data,
     const int w = _windowSize;
     out_imfs.resize(_numIMFs, Vector<double>(n, 0.0));
 
-    // 记录每个 IMF 上一个有效值（用于窗口产出不足时延续前值，避免虚假零值）
+    // 记录每个 IMF 上一个有效值
     Vector<double> lastValid(_numIMFs, 0.0);
 
     for (int i = w - 1; i < n; ++i) {
@@ -238,7 +231,7 @@ bool EMDNode::decomposeOne(const Vector<double>& input_data,
         }
 
         // 只取窗口最后一个 bar 的 IMF 值（即当前 bar）
-        // 不足 _numIMFs 的 IMF 延续前一窗口的值，避免虚假零值触发异常检测
+        // 不足 _numIMFs 的 IMF 延续前一窗口的值
         const int actual = static_cast<int>(win_imfs.size());
         for (int k = 0; k < _numIMFs; ++k) {
             if (k < actual && !win_imfs[k].empty()) {
@@ -264,8 +257,7 @@ Vector<double> EMDNode::computeEnergyVelocity(const Vector<Vector<double>>& imfs
         }
     }
 
-    // rolling mean of energy
-    // 滚动和改写: 维护窗口和, 每步只做一次加一次减, O(n) 而非每个 i 重算整窗的 O(n×window)
+    // rolling mean of energy（滚动和：每步一次加一次减）
     double sum = 0.0;
     for (int j = 0; j < window && j < n; ++j) sum += total_energy[j];
     for (int i = window; i < n; ++i) {
@@ -295,7 +287,7 @@ Vector<double> EMDNode::computeVolumeRegime(const Vector<Vector<double>>& imfs,
     // 最低频 IMF 是最后一个
     const auto& imf_low = imfs.back();
 
-    // rolling sum of |IMF_low| / volume (滚动和改写, O(n))
+    // rolling sum of |IMF_low| / volume
     double sum_imf = 0.0, sum_vol = 0.0;
     for (int j = 0; j < window && j < n; ++j) {
         sum_imf += std::abs(imf_low[j]);
@@ -318,31 +310,11 @@ Vector<double> EMDNode::computeVolumeRegime(const Vector<Vector<double>>& imfs,
 NodeProcessResult EMDNode::Process(const String& strategy, DataContext& context) {
     // OMP 并行遍历 _params 的 inputKey (每个 inputKey = 1 个 symbol).
     //
-    // 并发约束：并行区内**只读** DataContext，所有 set/add 留到循环之后串行执行。
-    //   1. DataContext::add() 会经 AppendEpochValue 往 _lastWriteEpoch (std::map)
-    //      插入新 key，没有任何同步；预热期的 NaN 占位写正是这些 key 的首次 add，
-    //      多线程并发 insert 会破坏红黑树（崩溃栈
-    //      _Rb_tree_insert_and_rebalance / local_Rb_tree_rotate_left）。
-    //   2. 写入搬出并行区后，_outputs / _lastWriteEpoch 不再有并发结构修改，
-    //      并行区内只剩 .at() / contains() 读取。
-    //   3. _rollingIMFs 的并发安全：Init 已按 inputKey 预填所有 entry，并行区只用
-    //      .at() 只读查找、不 insert；每个线程只触碰自己 key 的 value。
-    //
-    // schedule(dynamic, 1) 而非 static: 不同 window 数据收敛迭代数差异较大 (实测
-    // 38 ~ 421 次), 静态分块会导致线程空闲不均.
+    // 并发约束：并行区内只读 DataContext，所有 set/add 留到循环之后串行执行。
     const size_t N = _params.size();
     Vector<String> inputKeys;
     inputKeys.reserve(N);
     for (const auto& [k, _] : _params) inputKeys.push_back(k);
-
-    // ---- 不再预填 DataContext._outputs 里的 per-symbol 输出 key ----
-    // 旧实现每 epoch 把 33 symbol × 7 个输出 key 重置成空 Vector（231 次 set），
-    // 作用有两个，现在都不再需要：
-    //   1) warmup 期让 add(NaN) 有序列可追加 —— 发布分支本来就有
-    //      "exist ? add : set" 兜底，首个 warmup epoch 自己建 key；
-    //   2) 分解失败(Skip) 的 symbol 下游能读到 key（空序列）—— 改由
-    //      clearOutputs() 在失败路径上显式清一次（罕见路径）。
-    // 真正有代价的是发布侧的整段拷贝，见下面 imfs_incremental 分支。
 
     // ---- 并行计算：只写各自的 outs[idx] 槽位，不碰 context ----
     Vector<SymbolOutput> outs(N);

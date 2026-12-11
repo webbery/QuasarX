@@ -18,31 +18,14 @@ ProtectionNode::~ProtectionNode() {
     // _guards 由 unique_ptr 自动清理
 }
 
-// 读取整数型节点参数：兼容 {"value": N} 包装与裸数字
-static int readIntParam(const nlohmann::json& node, int defaultValue) {
-    if (node.is_number_integer()) {
-        return node.get<int>();
-    }
-    if (node.is_object() && node.contains("value")) {
-        const auto& v = node.at("value");
-        if (v.is_number_integer()) return v.get<int>();
-        if (v.is_number_float()) return static_cast<int>(v.get<double>());
-    }
-    return defaultValue;
-}
-
 bool ProtectionNode::Init(const nlohmann::json& config) {
-    auto& params = config["params"];
+    auto params = nested(config, "params");
 
     // 使用 GuardFactory 创建 Guard 实例
     _guards = GuardFactory::createGuards(params);
 
     // 风控平仓后的冷却 bar 数（0 = 不启用）
-    if (params.contains("cooldown_bars")) {
-        _cooldownBars = readIntParam(params["cooldown_bars"], 0);
-    } else if (params.contains("冷却") && params["冷却"].contains("cooldown_bars")) {
-        _cooldownBars = readIntParam(params["冷却"]["cooldown_bars"], 0);
-    }
+    _cooldownBars = read<int>(params, "cooldown_bars", 0);
     if (_cooldownBars < 0) _cooldownBars = 0;
 
     // 日志输出创建的 Guard
@@ -53,15 +36,15 @@ bool ProtectionNode::Init(const nlohmann::json& config) {
 
     // 公式止损需要特殊处理（暂不纳入 Guard 架构）
     String formulaExpr;
-    if (params.contains("公式止损开关") && params["公式止损开关"]["value"].get<bool>()) {
+    if (read<bool>(params, "formula_stop_enabled", false)) {
         _formulaEnabled = true;
-        formulaExpr = params.value("公式止损表达式", nlohmann::json::object())["value"].get<String>();
-    } else if (params.contains("formula_stop_enabled") && params["formula_stop_enabled"]["value"].get<bool>()) {
-        _formulaEnabled = true;
-        formulaExpr = params.value("formula_stop_expression", nlohmann::json::object())["value"].get<String>();
-    } else if (params.contains("formula_stop") && params["formula_stop"]["enabled"].get<bool>()) {
-        _formulaEnabled = true;
-        formulaExpr = params["formula_stop"].value("expression", "");
+        formulaExpr = read<String>(params, "formula_stop_expression", "");
+    } else {
+        auto formulaStop = nested(params, "formula_stop");
+        if (read<bool>(formulaStop, "enabled", false)) {
+            _formulaEnabled = true;
+            formulaExpr = read<String>(formulaStop, "expression", "");
+        }
     }
 
     if (_formulaEnabled && !formulaExpr.empty()) {
@@ -82,43 +65,27 @@ bool ProtectionNode::Init(const nlohmann::json& config) {
 
 const nlohmann::json ProtectionNode::getParams() {
     return {
-        {"止损", {
-            {"止损开关", {{"type", "checkbox"}, {"value", false}}},
-            {"止损比例", {{"type", "number"}, {"value", 0.08}, {"step", 0.01}, {"min", 0.01}, {"max", 0.5}}}
-        }},
-        {"止盈", {
-            {"止盈开关", {{"type", "checkbox"}, {"value", false}}},
-            {"止盈比例", {{"type", "number"}, {"value", 0.05}, {"step", 0.01}, {"min", 0.01}, {"max", 0.5}}}
-        }},
-        {"追踪止损", {
-            {"追踪止损开关", {{"type", "checkbox"}, {"value", false}}},
-            {"追踪止损比例", {{"type", "number"}, {"value", 0.03}, {"step", 0.01}, {"min", 0.01}, {"max", 0.3}}}
-        }},
-        {"时间止损", {
-            {"时间止损开关", {{"type", "checkbox"}, {"value", false}}},
-            {"最大持仓Bar数", {{"type", "number"}, {"value", 10}, {"min", 1}, {"max", 100}}}
-        }},
-        {"ATR止损", {
-            {"ATR止损开关", {{"type", "checkbox"}, {"value", false}}},
-            {"ATR周期", {{"type", "number"}, {"value", 20}, {"min", 5}, {"max", 60}}},
-            {"ATR倍数", {{"type", "number"}, {"value", 2.0}, {"step", 0.5}, {"min", 1.0}, {"max", 5.0}}}
-        }},
-        {"MA止损", {
-            {"MA止损开关", {{"type", "checkbox"}, {"value", false}}},
-            {"MA周期", {{"type", "number"}, {"value", 20}, {"min", 5}, {"max", 60}}}
-        }},
-        {"R2止损", {
-            {"R2止损开关", {{"type", "checkbox"}, {"value", false}}},
-            {"R2周期", {{"type", "number"}, {"value", 10}, {"min", 5}, {"max", 30}}},
-            {"R2阈值", {{"type", "number"}, {"value", 0.5}, {"step", 0.1}, {"min", 0.0}, {"max", 1.0}}}
-        }},
-        {"MAE止损", {
-            {"MAE止损开关", {{"type", "checkbox"}, {"value", false}}},
-            {"MAE比例", {{"type", "number"}, {"value", 0.05}, {"step", 0.01}, {"min", 0.01}, {"max", 0.3}}}
-        }},
-        {"冷却", {
-            {"cooldown_bars", {{"type", "number"}, {"value", 0}, {"min", 0}, {"max", 100}}}
-        }}
+        {"stop_loss_enabled", {{"type", "boolean"}, {"value", false}}},
+        {"stop_loss_percent", {{"type", "number"}, {"value", 0.05}, {"step", 0.01}, {"min", 0.01}, {"max", 0.5}}},
+        {"take_profit_enabled", {{"type", "boolean"}, {"value", false}}},
+        {"take_profit_percent", {{"type", "number"}, {"value", 0.15}, {"step", 0.01}, {"min", 0.01}, {"max", 1.0}}},
+        {"trailing_stop_enabled", {{"type", "boolean"}, {"value", false}}},
+        {"trailing_stop_percent", {{"type", "number"}, {"value", 0.03}, {"step", 0.01}, {"min", 0.01}, {"max", 0.3}}},
+        {"time_stop_enabled", {{"type", "boolean"}, {"value", false}}},
+        {"max_bars", {{"type", "number"}, {"value", 20}, {"min", 1}, {"max", 1000}}},
+        {"formula_stop_enabled", {{"type", "boolean"}, {"value", false}}},
+        {"formula_stop_expression", {{"type", "text"}, {"value", ""}}},
+        {"atr_stop_loss_enabled", {{"type", "boolean"}, {"value", false}}},
+        {"atr_period", {{"type", "number"}, {"value", 20}, {"min", 5}, {"max", 60}}},
+        {"atr_multiplier", {{"type", "number"}, {"value", 2.0}, {"step", 0.5}, {"min", 1.0}, {"max", 5.0}}},
+        {"ma_stop_loss_enabled", {{"type", "boolean"}, {"value", false}}},
+        {"ma_period", {{"type", "number"}, {"value", 20}, {"min", 5}, {"max", 60}}},
+        {"r2_stop_loss_enabled", {{"type", "boolean"}, {"value", false}}},
+        {"r2_period", {{"type", "number"}, {"value", 10}, {"min", 5}, {"max", 30}}},
+        {"r2_threshold", {{"type", "number"}, {"value", 0.5}, {"step", 0.1}, {"min", 0.0}, {"max", 1.0}}},
+        {"mae_stop_loss_enabled", {{"type", "boolean"}, {"value", false}}},
+        {"mae_percent", {{"type", "number"}, {"value", 0.05}, {"step", 0.01}, {"min", 0.01}, {"max", 0.3}}},
+        {"cooldown_bars", {{"type", "number"}, {"value", 0}, {"min", 0}, {"max", 100}}}
     };
 }
 

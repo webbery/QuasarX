@@ -583,6 +583,9 @@ int readInt(const nlohmann::json& params, const char* key, int dflt);
 bool readBool(const nlohmann::json& params, const char* key, bool dflt);
 String readString(const nlohmann::json& params, const char* key, const String& dflt = "");
 
+// 安全取嵌套配置对象：键缺失、父级不是对象、值不是对象时返回空对象
+nlohmann::json nested(const nlohmann::json& parent, const char* key);
+
 template <typename T>
 T read(const nlohmann::json& params, const char* key, T dflt) {
     if constexpr (std::is_same_v<T, double>) {
