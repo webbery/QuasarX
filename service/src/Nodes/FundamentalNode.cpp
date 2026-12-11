@@ -12,18 +12,21 @@
 namespace {
 
 // ── 派生字段 ───────────────────────────────────────────────────────────────
-// 派生字段不是 FinanceDB 里的列，由节点按报告期算出来。目前只有一个：
+// 派生字段不是 FinanceDB 里的列，由节点按报告期算出来：
 //   profit.revenue_ttm —— 营收 TTM
-//     MBRevenue 是"年初至今累计"口径：年报 = 全年，半年报 = H1，Q1/Q3 为空。
-//     直接用它算 PS 会在年报/半年报之间产生约 2 倍的锯齿，所以要拼成 TTM：
-//       年报（12-31）：全年营收
-//       半年报（06-30）：今年 H1 + 去年全年 − 去年 H1
-//     拼不出来的报告期（Q1/Q3、缺去年同期）沿用上一期有效 TTM —— 等价于
-//     lab 侧 build_valuation_features.py 里 asof_vals 的"有效值前向填充"，
-//     否则一季报/三季报会把整段 PS 打成 NaN。
+//     年报（12-31）：全年营收；半年报（06-30）：今年 H1 + 去年全年 − 去年 H1；
+//     其它报告期：沿用上一期有效值
+//   profit.total_share_adj —— 除权日口径的总股本
+//     股本的生效时点定到除权日，不等报告公告日；用独立的对齐索引查找
 
 bool isDerivedFieldOf(const String& category, const String& field) {
-    return category == "profit" && field == "revenue_ttm";
+    if (category != "profit") return false;
+    return field == "revenue_ttm" || field == "total_share_adj";
+}
+
+// total_share_adj 用对齐索引查找，其它字段用公告日索引
+bool isAdjShareFieldOf(const String& category, const String& field) {
+    return category == "profit" && field == "total_share_adj";
 }
 
 // "2025-06-30" → (2025, 6, 30)
@@ -89,6 +92,38 @@ double revenueTtmOf(const String& statDateStr, double rev,
         }
     }
     return nan;
+}
+
+// 取 JSON 行里的字符串字段（null / 非字符串一律当空）
+String rowString(const nlohmann::json& row, const String& key) {
+    if (!row.contains(key) || !row[key].is_string()) return String();
+    return row[key].get<String>();
+}
+
+// 解析 dividend 表里的股本变动事件
+// 纯现金分红不改变股本，标记 shareAffecting=false
+Vector<FundamentalShareEvent> parseShareEvents(const nlohmann::json& result) {
+    Vector<FundamentalShareEvent> events;
+    if (!result.contains("data") || !result["data"].is_array()) return events;
+
+    for (const auto& row : result["data"]) {
+        FundamentalShareEvent ev;
+        ev.exDate = FromStr(rowString(row, "ex_dividend_date"));
+        if (ev.exDate <= 0) continue;
+
+        double bonus = rowNumber(row, "bonus_per_10");
+        double transfer = rowNumber(row, "transfer_per_10");
+        double allot = rowNumber(row, "allot_per_10");
+        if (std::isnan(bonus)) bonus = 0.0;
+        if (std::isnan(transfer)) transfer = 0.0;
+        if (std::isnan(allot)) allot = 0.0;
+
+        double aff = bonus + transfer + allot;
+        ev.mult = 1.0 + aff / 10.0;
+        ev.shareAffecting = aff > 0;
+        events.push_back(ev);
+    }
+    return events;
 }
 
 }  // namespace
@@ -262,9 +297,34 @@ void FundamentalNode::loadFinanceData() {
     }
 
     _cachedData.clear();
+    _shareEvents.clear();
+
+    // 是否需要除权日口径股本
+    bool needAdjShare = false;
+    for (const auto& [category, fields] : _resolvedOutputs) {
+        for (const auto& field : fields) {
+            if (isAdjShareFieldOf(category, field)) {
+                needAdjShare = true;
+                break;
+            }
+        }
+    }
 
     for (const auto& symbol : _symbols) {
         String symbolStr = get_symbol(symbol);
+
+        // dividend 表每个 symbol 只查一次，各 category 共用
+        Vector<FundamentalShareEvent> events;
+        if (needAdjShare) {
+            auto divResult = financeDB.queryDividendBySymbol(symbolStr);
+            if (divResult.contains("error")) {
+                WARN("[FundamentalNode:{}] dividend 查询失败: {} - {}",
+                     _id, symbolStr, divResult["error"].get<String>());
+            } else {
+                events = parseShareEvents(divResult);
+            }
+            _shareEvents[symbol] = events;
+        }
 
         for (const auto& [category, fields] : _resolvedOutputs) {
             // 查询该 symbol 和 category 的数据
@@ -286,9 +346,14 @@ void FundamentalNode::loadFinanceData() {
             // DB 列与派生字段分开处理：派生字段不在 query 的返回列里
             Vector<String> dbFields;
             bool needRevenueTtm = false;
+            bool needAdjShareField = false;
             for (const auto& field : fields) {
                 if (isDerivedFieldOf(category, field)) {
-                    needRevenueTtm = true;
+                    if (field == "revenue_ttm") {
+                        needRevenueTtm = true;
+                    } else if (isAdjShareFieldOf(category, field)) {
+                        needAdjShareField = true;
+                    }
                 } else {
                     dbFields.push_back(field);
                 }
@@ -299,6 +364,9 @@ void FundamentalNode::loadFinanceData() {
             if (needRevenueTtm) {
                 revByStatDate = buildRevenueMap(dataArray);
             }
+
+            // 总股本（total_share_adj 的原料），与 statDates 同序
+            Vector<double> shares;
 
             for (const auto& row : dataArray) {
                 // 解析日期
@@ -335,6 +403,10 @@ void FundamentalNode::loadFinanceData() {
                     }
                     data.derivedValues["revenue_ttm"].push_back(ttm);
                 }
+
+                if (needAdjShareField) {
+                    shares.push_back(rowNumber(row, "total_share"));
+                }
             }
 
             if (!data.statDates.empty()) {
@@ -356,12 +428,90 @@ void FundamentalNode::loadFinanceData() {
                 for (int i = 0; i < static_cast<int>(data.pubDates.size()); ++i) {
                     data.pubDateIndex[data.pubDates[i]] = i;
                 }
+
+                // 派生字段：除权日口径的总股本（与 statDates 同序，另配对齐索引）
+                if (needAdjShareField) {
+                    data.derivedValues["total_share_adj"] = shares;
+                    buildAdjShareIndex(symbolStr, data.statDates, data.pubDates,
+                                       shares, events, data.adjShareIndex);
+                }
+
                 _cachedData[symbol][category] = std::move(data);
             }
         }
     }
 
     INFO("[FundamentalNode:{}] 加载缓存数据: {} 个标的", _id, _cachedData.size());
+}
+
+// 构建对齐股本索引（key = 对齐生效日，value = 报告行号）
+//   台阶：相邻两期 total_share 有变化（|ratio - 1| > 1e-6）
+//   窗口 W = (stat_date_{i-1}, stat_date_i]
+//   候选事件：bonus+transfer+allot > 0，除权日在 W 内，且不晚于公告日
+//   候选非空 → 生效日 e = 候选里最早的除权日
+//   候选为空 → 生效日 e = stat_date_i（未标注事件：定增 / 可转债转股等）
+//   effDate = min(pub_date, e)，再强制单调不减
+//   诊断：|窗口内事件乘积 - ratio| >= 5% 时告警（窗口内混有未标注事件）
+void FundamentalNode::buildAdjShareIndex(const String& symbolStr,
+                                         const Vector<time_t>& statDates,
+                                         const Vector<time_t>& pubDates,
+                                         const Vector<double>& shares,
+                                         const Vector<FundamentalShareEvent>& events,
+                                         std::map<time_t, int>& outIndex) {
+    const int n = static_cast<int>(statDates.size());
+    time_t prevEff = 0;
+    bool hasPrevEff = false;
+
+    for (int i = 0; i < n; ++i) {
+        time_t pubDate = pubDates[i];
+        time_t effDate = pubDate;
+
+        double ratio = 1.0;
+        bool isStep = false;
+        if (i > 0 && statDates[i] > statDates[i - 1] &&
+            !std::isnan(shares[i]) && !std::isnan(shares[i - 1]) && shares[i - 1] != 0.0) {
+            ratio = shares[i] / shares[i - 1];
+            isStep = std::abs(ratio - 1.0) > 1e-6;
+        }
+
+        if (isStep) {
+            time_t winBegin = statDates[i - 1];
+            time_t winEnd = statDates[i];
+
+            time_t firstEx = 0;        // 窗口内最早的股本变动事件
+            double combinedMult = 1.0; // 窗口内事件的乘积（诊断用）
+            int candCount = 0;
+            for (const auto& ev : events) {
+                if (!ev.shareAffecting) continue;
+                if (ev.exDate <= winBegin || ev.exDate > winEnd) continue;
+                if (ev.exDate > pubDate) continue;
+                ++candCount;
+                combinedMult *= ev.mult;
+                if (firstEx == 0 || ev.exDate < firstEx) firstEx = ev.exDate;
+            }
+
+            time_t e;
+            if (candCount > 0) {
+                e = firstEx;
+                if (std::abs(combinedMult - ratio) >= 0.05) {
+                    WARN("[FundamentalNode:{}] {} 报告期 {} 股本变动 {:+.2%} 与已标注事件乘数 {:+.2%} 不符，"
+                         "窗口内混有未标注事件（定增/可转债转股），生效日 {} 的股本口径存在短暂误差",
+                         _id, symbolStr, ToString(statDates[i], "%Y-%m-%d"),
+                         ratio - 1.0, combinedMult - 1.0, ToString(firstEx, "%Y-%m-%d"));
+                }
+            } else {
+                e = statDates[i];
+            }
+            effDate = std::min(pubDate, e);
+        }
+
+        // 强制单调不减，避免点对点查找取到旧行
+        if (hasPrevEff && effDate < prevEff) effDate = prevEff;
+        prevEff = effDate;
+        hasPrevEff = true;
+
+        outIndex[effDate] = i;
+    }
 }
 
 NodeProcessResult FundamentalNode::Process(const String& strategy, DataContext& context) {
@@ -396,17 +546,28 @@ NodeProcessResult FundamentalNode::Process(const String& strategy, DataContext& 
                     String key = symbolStr + "." + category + "." + field;
                     double value = std::numeric_limits<double>::quiet_NaN();
 
-                    // 派生字段（revenue_ttm）与 DB 列分开存
+                    // total_share_adj 用对齐索引（除权日口径），其它字段用公告日索引
+                    int idx = latestIdx;
+                    if (isAdjShareFieldOf(category, field)) {
+                        idx = -1;
+                        auto adjIt = data.adjShareIndex.upper_bound(currentTime);
+                        if (adjIt != data.adjShareIndex.begin()) {
+                            --adjIt;
+                            idx = adjIt->second;
+                        }
+                    }
+
+                    // 派生字段（revenue_ttm / total_share_adj）与 DB 列分开存
                     auto derivedIt = data.derivedValues.find(field);
                     if (derivedIt != data.derivedValues.end()) {
-                        if (latestIdx < static_cast<int>(derivedIt->second.size())) {
-                            value = derivedIt->second[latestIdx];
+                        if (idx >= 0 && idx < static_cast<int>(derivedIt->second.size())) {
+                            value = derivedIt->second[idx];
                         }
                     } else {
                         auto fieldIt = data.values.find(field);
                         if (fieldIt != data.values.end() &&
-                            latestIdx < static_cast<int>(fieldIt->second.size())) {
-                            value = fieldIt->second[latestIdx];
+                            idx >= 0 && idx < static_cast<int>(fieldIt->second.size())) {
+                            value = fieldIt->second[idx];
                         }
                     }
 

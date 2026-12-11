@@ -3,6 +3,20 @@
 #include "std_header.h"
 
 /**
+ * 股本变动事件（来自 FinanceDB 的 dividend 表）
+ *
+ * 送股/转增/配股在除权日就会改变总股本，而 profit.total_share 要等报告公告日
+ * 才更新。total_share_adj 用它把股本的生效时点对齐到除权日。
+ *
+ * 纯现金分红的乘数恒为 1（不改变股本），匹配时要排除。
+ */
+struct FundamentalShareEvent {
+    time_t exDate = 0;              // 除权日
+    double mult = 1.0;              // 股本乘数 = 1 + (bonus + transfer + allot) / 10
+    bool shareAffecting = false;    // 是否真的改变股本（bonus+transfer+allot > 0）
+};
+
+/**
  * 基本面数据节点
  *
  * 从 FinanceDB 读取标的基本面数据（盈利/成长/偿债/营运/现金流/杜邦），
@@ -69,8 +83,15 @@ private:
         // 区间树索引：按 pub_date 排序，用于 O(log n) 查找
         // key = pub_date, value = 该期数据在 statDates/values 中的索引
         std::map<time_t, int> pubDateIndex;
+
+        // 对齐股本索引：key = 对齐生效日，value = 该期数据的索引
+        // 只服务于 profit.total_share_adj
+        std::map<time_t, int> adjShareIndex;
     };
     Map<symbol_t, Map<String, FinanceData>> _cachedData;
+
+    // 每个 symbol 的股本变动事件（来自 dividend 表）
+    Map<symbol_t, Vector<FundamentalShareEvent>> _shareEvents;
 
     // 每个 symbol 当前已输出的最新数据（用于前向填充）
     Map<symbol_t, Map<String, double>> _latestValues;
@@ -88,7 +109,16 @@ private:
     //     年报（12-31）：直接取全年营收
     //     半年报（06-30）：今年 H1 + 去年全年 − 去年 H1
     //     其它报告期：沿用上一期有效值（等价 Python 侧 asof_vals 的前向填充）
+    //   profit.total_share_adj —— 除权日口径的总股本（股本在除权日切换，不等公告日）
     static bool isDerivedField(const String& category, const String& field);
+
+    // 构建对齐股本索引：把每个股本台阶的生效日定到除权日
+    void buildAdjShareIndex(const String& symbolStr,
+                            const Vector<time_t>& statDates,
+                            const Vector<time_t>& pubDates,
+                            const Vector<double>& shares,
+                            const Vector<FundamentalShareEvent>& events,
+                            std::map<time_t, int>& outIndex);
 
     // 获取指定日期之前最新已发布的数据
     bool getLatestPublishedData(const symbol_t& symbol, const String& category,
