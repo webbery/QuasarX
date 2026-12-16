@@ -494,10 +494,13 @@ void FundamentalNode::buildAdjShareIndex(const String& symbolStr,
             if (candCount > 0) {
                 e = firstEx;
                 if (std::abs(combinedMult - ratio) >= 0.05) {
-                    WARN("[FundamentalNode:{}] {} 报告期 {} 股本变动 {:+.2%} 与已标注事件乘数 {:+.2%} 不符，"
+                    // fmt 没有 % 展示类型（非法格式串会让 consteval 编译期校验直接失败），
+                    // 百分比按乘 100 后用 {:.2f}% 输出
+                    WARN("[FundamentalNode:{}] {} 报告期 {} 股本变动 {:+.2f}% 与已标注事件乘数 {:+.2f}% 不符，"
                          "窗口内混有未标注事件（定增/可转债转股），生效日 {} 的股本口径存在短暂误差",
                          _id, symbolStr, ToString(statDates[i], "%Y-%m-%d"),
-                         ratio - 1.0, combinedMult - 1.0, ToString(firstEx, "%Y-%m-%d"));
+                         (ratio - 1.0) * 100.0, (combinedMult - 1.0) * 100.0,
+                         ToString(firstEx, "%Y-%m-%d"));
                 }
             } else {
                 e = statDates[i];
