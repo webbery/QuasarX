@@ -22,6 +22,7 @@
 import { toJsonSchema } from "@langchain/core/utils/json_schema"
 import type { StructuredToolInterface } from "@langchain/core/tools"
 import { getAllTools } from "../tools"
+import { toolAccessSummary, verifyActionAccess } from "../tools/access"
 import { verifyCapabilityMap } from "./capabilityMap"
 import { AGENT_TOOL_CONFIG } from "./types"
 
@@ -73,6 +74,10 @@ export interface ToolCatalogEntry {
   actions: string[]
   /** 中文别名 */
   aliases: string[]
+  /** 工具级读写聚合：全是读 / 全是写 / 读写混装 */
+  access: "read" | "write" | "mixed"
+  /** 该工具里的写操作（模型看到就知道哪些要用户确认） */
+  writeActions: string[]
   /** 真实 Tool 实例 —— 启用时绑定的就是它 */
   instance: StructuredToolInterface
 }
@@ -320,6 +325,7 @@ export class ToolCatalog {
       }
 
       const description = tool.description ?? ""
+      const summary = toolAccessSummary(tool.name)
       this.entries.set(tool.name, {
         name: tool.name,
         summary: summarize(description),
@@ -327,6 +333,8 @@ export class ToolCatalog {
         params: simplifyParams(schema),
         actions: extractActions(schema),
         aliases: TOOL_ALIASES[tool.name] ?? [],
+        access: summary.access,
+        writeActions: summary.writeActions,
         instance: tool,
       })
     }
@@ -482,9 +490,22 @@ export async function buildToolCatalog(): Promise<ToolCatalog> {
   const catalog = new ToolCatalog(tools)
 
   // 能力地图与真实工具的一致性自检：地图会注入 system prompt，漂移了就是模型被误导
-  const issues = verifyCapabilityMap(catalog, AGENT_TOOL_CONFIG)
+  const issues = [
+    ...verifyCapabilityMap(catalog, AGENT_TOOL_CONFIG),
+    ...verifyActionAccess(
+      tools.map((t) => {
+        let schema: any = null
+        try {
+          schema = toJsonSchema(t.schema)
+        } catch {
+          schema = null
+        }
+        return { name: t.name, schema }
+      }),
+    ),
+  ]
   if (issues.length) {
-    console.warn("[CapabilityMap] 能力地图与工具目录不一致：")
+    console.warn("[CapabilityMap] 能力地图 / 读写属性与工具目录不一致：")
     for (const issue of issues) console.warn(`  - ${issue}`)
   }
 

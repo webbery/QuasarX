@@ -6,6 +6,9 @@
  * - 查询回测指标（夏普、回撤、胜率等）
  * - 获取回测交易信号明细
  * - 获取回测摘要（易读文本格式）
+ *
+ * 写操作（run_backtest）不在工具层直接执行：只做参数校验并返回待确认提示，
+ * 副作用在同文件的 `executeRunBacktest` 里。
  */
 
 import { tool } from "@langchain/core/tools"
@@ -15,7 +18,14 @@ import type { BacktestResult } from "@/stores/history"
 import { computeStatistics, calculateReturns } from "@/lib/math/statistics"
 import { buildChartData } from "@/lib/chartData"
 import { applyAuthHeader } from "./common/auth"
-import { makeArtifact, type ToolArtifactResult } from "@/lib/agent/artifacts"
+import { writeOpNotice } from "./common/writeOps"
+import { useBacktestControl } from "@/composables/useBacktestControl"
+import {
+  makeArtifact,
+  type ActionExecContext,
+  type ActionExecResult,
+} from "@/lib/agent/artifacts"
+import { UI_SPEC_VERSION, type UiSpec } from "@/lib/ui/protocol"
 
 /**
  * 解析要回测的目标策略。
@@ -23,7 +33,7 @@ import { makeArtifact, type ToolArtifactResult } from "@/lib/agent/artifacts"
  * 优先用 strategyId 指定的那个；没指定就用最近更新的策略。
  * 策略必须至少有一个版本，否则没有可回测的图。
  */
-async function resolveBacktestTarget(
+export async function resolveBacktestTarget(
   historyStore: ReturnType<typeof useHistoryStore>,
   strategyId?: string,
 ): Promise<{
@@ -290,6 +300,76 @@ function formatBacktestSummary(result: BacktestResult): string {
   ].filter(Boolean).join('\n')
 }
 
+/* ============================================================================
+ * 写操作执行函数（副作用代码所在）
+ * ========================================================================== */
+
+/**
+ * 执行回测（写操作）
+ *
+ * 先出进度卡，再阻塞执行。
+ */
+export async function executeRunBacktest(
+  params: any,
+  ctx?: ActionExecContext,
+): Promise<ActionExecResult> {
+  const historyStore = useHistoryStore()
+  const target = await resolveBacktestTarget(historyStore, params?.strategyId)
+  if (!target) {
+    throw new Error("本地没有找到可回测的策略（historyStore 里没有带版本的策略）")
+  }
+
+  // 从 historyStore 取该版本的策略图
+  let flowData: { nodes: any[]; edges: any[] } | null = null
+  try {
+    flowData = await historyStore.loadVersionFlowData(target.versionId)
+  } catch {
+    throw new Error(`读取版本 ${target.versionId} 的策略图失败`)
+  }
+  if (!flowData?.nodes?.length) {
+    throw new Error(`版本 ${target.versionId} 没有可回测的策略图`)
+  }
+
+  // 「策略名 + 时间戳」做本次回测的唯一标识：
+  // 后端把 script.id 原样回灌到 backtest_progress 的 strategy 字段
+  const runKey = `${target.strategyName || target.strategyId || 'backtest'}@${Date.now()}`
+
+  // 先把进度卡推出去，再阻塞执行 —— 回测是分钟级
+  const title = `回测进度 · ${target.strategyName ?? target.strategyId ?? '策略'}`
+  const spec: UiSpec = {
+    version: UI_SPEC_VERSION,
+    type: 'progress',
+    title,
+    subtitle: `版本 ${target.versionId}`,
+    params: {},
+    data: { status: 'running', label: '准备回测…' },
+    binding: {
+      kind: 'sse',
+      event: 'backtest_progress',
+      match: { strategy: runKey },
+      // 服务端自己 300s 就超时返回，进度每 200ms 推一次
+      timeoutMs: 600_000,
+    },
+  }
+  ctx?.emitArtifact?.(
+    makeArtifact('ui', title, spec, {
+      subtitle: `版本 ${target.versionId}`,
+      source: `backtest · ${runKey}`,
+      ui: { height: 150, collapsible: false },
+    }),
+  )
+
+  const result = await useBacktestControl().run({
+    script: flowData,
+    versionId: target.versionId,
+    strategyId: target.strategyId,
+    strategyName: target.strategyName,
+    runKey,
+  })
+
+  return { text: result.message ?? (result.success ? "回测完成" : "回测失败") }
+}
+
 export const backtestTool = tool(
   async (params) => {
     const { action, metric, strategyGraph, strategyId } = params
@@ -303,10 +383,7 @@ export const backtestTool = tool(
         // === 执行回测 ===
 
         case "run_backtest": {
-          // D3-A Phase 5 决策：Agent 不在对话回合里直接调用 /v0/backtest
-          // （回测耗时 30 秒-数分钟，会阻塞 LLM 回合）。
-          // 改为产出一个「执行回测」按钮，由用户点击后才真正跑 ——
-          // 人工确认这一步与「策略写入走提案」是同一个原则。
+          // 回测耗时 30 秒~数分钟，工具层不直接跑，交给门禁生成待确认动作卡
           const target = await resolveBacktestTarget(historyStore, strategyId)
           if (!target) {
             return [
@@ -328,47 +405,7 @@ export const backtestTool = tool(
             ].join('\n')
           }
 
-          const artifact = makeArtifact(
-            'action',
-            `执行回测 · ${target.strategyName}`,
-            {
-              context: '回测是长任务（30 秒~数分钟）。点击后由后台执行，完成后结果自动存入 historyStore，Agent 随后可读取分析。',
-              actions: [
-                {
-                  id: `run-backtest-${target.versionId}`,
-                  kind: 'run_backtest',
-                  label: '执行回测',
-                  icon: 'play',
-                  params: {
-                    strategyId: target.strategyId,
-                    versionId: target.versionId,
-                    strategyName: target.strategyName,
-                  },
-                  destructive: true,
-                  confirm: {
-                    title: `确认执行「${target.strategyName}」的回测？`,
-                    body: '回测会请求后端跑一遍策略图，耗时 30 秒~数分钟。',
-                  },
-                  pendingLabel: '回测中…',
-                  doneLabel: '回测完成',
-                },
-              ],
-            },
-            {
-              subtitle: `版本 ${target.versionRemark}`,
-              source: `backtest · run_backtest · ${target.strategyId}`,
-              ui: { collapsible: false },
-            },
-          )
-
-          return {
-            text: [
-              `已准备好回测：**${target.strategyName}**（版本 ${target.versionRemark}）。`,
-              ``,
-              `点击下方「执行回测」按钮开始。回测耗时 30 秒~数分钟，完成后结果会自动存入 historyStore。`,
-            ].join('\n'),
-            artifact,
-          }
+          return writeOpNotice("run_backtest")
         }
 
         // === 查询指标 ===

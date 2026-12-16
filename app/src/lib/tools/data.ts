@@ -7,6 +7,9 @@
  * - 查询股票列表、实时信息、基本面
  * - 查询指数行情、期货列表
  * - 导入/导出行情数据
+ *
+ * 写操作（download_* / import_* / delete_*）不在工具层直接执行：
+ * 只做参数校验并返回待确认提示，副作用在同文件的 `executeXxx` 里。
  */
 
 import { tool } from "@langchain/core/tools"
@@ -18,7 +21,12 @@ import {
   normalizeSymbolArg,
   normalizeSymbolListArg,
 } from "./common/args"
-import { makeArtifact, type ToolArtifactResult } from "@/lib/agent/artifacts"
+import { execError, writeOpNotice } from "./common/writeOps"
+import {
+  makeArtifact,
+  type ActionExecContext,
+  type ActionExecResult,
+} from "@/lib/agent/artifacts"
 import { UI_SPEC_VERSION, type UiSpec } from "@/lib/ui/protocol"
 
 const BASE_URL = "/v0"
@@ -124,6 +132,203 @@ export async function deleteFinanceData(params: { code: string; category?: strin
   return `已删除财务数据：${code}${category ? `/${category}` : ""}。${res.data?.success ? "成功" : ""}`
 }
 
+/* ============================================================================
+ * 写操作执行函数（副作用代码所在）
+ * ========================================================================== */
+
+/**
+ * 执行行情下载（写操作）
+ *
+ * 触发服务端异步下载，并立刻推一张进度卡出去（轮询任务状态）。
+ */
+export async function executeDownloadQuote(
+  params: any,
+  ctx?: ActionExecContext,
+): Promise<ActionExecResult> {
+  const { symbols, freq, start, end, wait_ms } = params ?? {}
+  if (!symbols) throw new Error("download_quote 需要 symbols 参数（逗号分隔的标的代码）")
+
+  const list = normalizeSymbolListArg(symbols)
+  if (!list.ok) throw execError(list.error)
+  const dateErr = checkDateRangeArg(start, end)
+  if (dateErr) throw execError(dateErr)
+
+  const axios = await getAxios()
+  const symbolText = list.value.text
+  const res = await axios.post(`${BASE_URL}/quote`, {
+    symbols: symbolText,
+    freq: freq ?? "daily",
+    ...(start ? { start } : {}),
+    ...(end ? { end } : {}),
+  })
+  const data = res.data ?? {}
+  const freqLabel = freq ?? "daily"
+  const rawJobId = data.job_id
+  const jobId = typeof rawJobId === "number" ? rawJobId : Number(rawJobId)
+  const total = (data.stock_count ?? 0) + (data.etf_count ?? 0)
+  const skipped: string[] = Array.isArray(data.skipped_symbols) ? data.skipped_symbols : []
+
+  const lines = [`**行情下载已触发** — 标的: ${symbolText}，频率: ${freqLabel}`]
+  lines.push(`  - 股票 → ${data.table_stock}: ${data.stock_count ?? 0} 个标的`)
+  lines.push(`  - ETF → ${data.table_etf}: ${data.etf_count ?? 0} 个标的`)
+  if (skipped.length > 0) {
+    // 服务端说这些标的已经在下载了：复用进行中的任务，不再重复下
+    lines.push(
+      `  - 已在下载中（复用任务 #${jobId}，本次跳过）: ${skipped.join(", ")}`,
+    )
+  }
+  lines.push(
+    Number.isFinite(jobId) && jobId > 0
+      ? "\n进度在对话里的进度卡上轮询更新（每 3 秒一次）；也可以事后用 list_tables 核对结果。"
+      : "\n数据在后台异步下载（服务端未返回 job_id，无法跟踪进度），可用 list_tables 查看。",
+  )
+
+  // 没有 job_id 就没法关联事件 —— 退化成纯文本，不要造一张永远转圈的卡
+  if (Number.isFinite(jobId) && jobId > 0) {
+    const spec: UiSpec = {
+      version: UI_SPEC_VERSION,
+      type: "progress",
+      title: `行情下载 · ${symbolText}`,
+      subtitle: `${freqLabel} · ${total} 个标的`,
+      params: {},
+      data: {
+        status: "running",
+        label: "已提交，等待服务端开始…",
+        // 与 service 的 DataStage 同序；reducer 按下标点亮
+        steps: ["下载数据", "数据体检", "入库", "补数据重试"],
+        step: 0,
+      },
+      binding: {
+        kind: "poll",
+        // 定时轮询服务端的任务状态
+        url: `${BASE_URL}/quote?job_id=${jobId}`,
+        intervalMs: 3000,
+        // 超时没拿到终态就判失败 —— 卡片不能一直转圈
+        timeoutMs: 300_000,
+      },
+    }
+
+    // 先把进度卡推出去
+    ctx?.emitArtifact?.(
+      makeArtifact("ui", spec.title, spec, {
+        subtitle: spec.subtitle,
+        source: `quote · #${jobId}`,
+        ui: { height: 150, collapsible: false },
+      }),
+    )
+  }
+
+  // 等待下载完成：给了 wait_ms 就阻塞到终态，模型不用自己去轮询
+  let waitNote = ""
+  const waitMs = Math.min(Math.max(Number(wait_ms) || 0, 0), 180_000)
+  if (waitMs > 0 && Number.isFinite(jobId) && jobId > 0) {
+    const final = await waitJob(axios, jobId, waitMs)
+    const st = String(final.status ?? "")
+    if (st === "done") {
+      waitNote = `\n下载任务已完成：导入 ${final.total_rows ?? "?"} 行` +
+        (final.error ? `（${final.error}）` : "") + "。现在可以查表。"
+    } else if (st === "error" || st === "failed") {
+      waitNote = `\n下载任务失败：${final.error ?? "未知原因"}`
+    } else {
+      waitNote = `\n等待 ${Math.round(waitMs / 1000)} 秒后任务仍在进行，` +
+        `可用 job_status(action="job_status", job_id=${jobId}) 再查。`
+    }
+  }
+
+  lines.push(
+    "\n下载是异步的：数据落库前 query_quote 会查不到，这是正常现象。" +
+      "不要因为查不到就重复提交下载，也不用报能力缺口 —— " +
+      "要等它完成就用 job_status 查任务状态，或给 download_quote 传 wait_ms。",
+  )
+  if (waitNote) lines.push(waitNote)
+
+  return { text: lines.join("\n") }
+}
+
+/** 执行财务数据下载（写操作） */
+export async function executeDownloadFinance(
+  params: any,
+  ctx?: ActionExecContext,
+): Promise<ActionExecResult> {
+  const { code, category, start, end } = params ?? {}
+  if (!code) throw new Error("download_finance 需要 code 参数")
+
+  const sym = normalizeSymbolArg(code, "code")
+  if (!sym.ok) throw execError(sym.error)
+  const dateErr = checkDateRangeArg(start, end)
+  if (dateErr) throw execError(dateErr)
+
+  const axios = await getAxios()
+  const res = await axios.post(`${BASE_URL}/finance`, {
+    code: sym.value,
+    category: category ?? "all",
+    ...(start ? { start } : {}),
+    ...(end ? { end } : {}),
+  })
+  return {
+    text: `**财务数据下载已触发** — 标的: ${sym.value}，类别: ${category ?? "all"}。\n${res.data?.status ?? ""}`,
+  }
+}
+
+/** 执行行情数据导入（写操作） */
+export async function executeImportQuote(
+  params: any,
+  ctx?: ActionExecContext,
+): Promise<ActionExecResult> {
+  const { table, symbol, data: rows, adj } = params ?? {}
+  if (!table || !symbol || !rows) throw new Error("import_quote 需要 table、symbol、data 参数")
+
+  const tableErr = checkQuoteTableArg(table)
+  if (tableErr) throw execError(tableErr)
+  const sym = normalizeSymbolArg(symbol)
+  if (!sym.ok) throw execError(sym.error)
+
+  const axios = await getAxios()
+  const res = await axios.post(`${BASE_URL}/quote/data`, {
+    action: "import", table, symbol: sym.value, data: rows, adj: adj ?? "hfq",
+  })
+  return {
+    text: `导入完成：${table}/${sym.value}，${res.data?.imported_rows ?? rows.length} 行。`,
+  }
+}
+
+/** 执行行情数据删除（写操作，不可逆） */
+export async function executeDeleteQuote(
+  params: any,
+  ctx?: ActionExecContext,
+): Promise<ActionExecResult> {
+  const { table, symbol } = params ?? {}
+
+  let normalizedSymbol = symbol
+  if (table) {
+    const tableErr = checkQuoteTableArg(table)
+    if (tableErr) throw execError(tableErr)
+  }
+  if (symbol) {
+    const sym = normalizeSymbolArg(symbol)
+    if (!sym.ok) throw execError(sym.error)
+    normalizedSymbol = sym.value
+  }
+
+  const text = await deleteQuoteData({ table, symbol: normalizedSymbol })
+  return { text }
+}
+
+/** 执行财务数据删除（写操作，不可逆） */
+export async function executeDeleteFinance(
+  params: any,
+  ctx?: ActionExecContext,
+): Promise<ActionExecResult> {
+  const { code, category } = params ?? {}
+  if (!code) throw new Error("delete_finance 需要 code 参数")
+
+  const sym = normalizeSymbolArg(code, "code")
+  if (!sym.ok) throw execError(sym.error)
+
+  const text = await deleteFinanceData({ code: sym.value, category })
+  return { text }
+}
+
 export const dataTool = tool(
   async (params) => {
     if (!getAuthToken()) {
@@ -181,7 +386,7 @@ export const dataTool = tool(
         }
 
         case "download_quote": {
-          const { symbols, freq, start, end, wait_ms } = params
+          const { symbols, start, end } = params
           if (!symbols) return "错误：download_quote 需要 symbols 参数（逗号分隔的标的代码）"
 
           const list = normalizeSymbolListArg(symbols)
@@ -189,93 +394,8 @@ export const dataTool = tool(
           const dateErr = checkDateRangeArg(start, end)
           if (dateErr) return dateErr
 
-          const symbolText = list.value.text
-          const res = await axios.post(`${BASE_URL}/quote`, {
-            symbols: symbolText,
-            freq: freq ?? "daily",
-            ...(start ? { start } : {}),
-            ...(end ? { end } : {}),
-          })
-          const data = res.data ?? {}
-          const freqLabel = freq ?? "daily"
-          const rawJobId = data.job_id
-          const jobId = typeof rawJobId === "number" ? rawJobId : Number(rawJobId)
-          const total = (data.stock_count ?? 0) + (data.etf_count ?? 0)
-          const skipped: string[] = Array.isArray(data.skipped_symbols) ? data.skipped_symbols : []
-
-          const lines = [`**行情下载已触发** — 标的: ${symbolText}，频率: ${freqLabel}`]
-          lines.push(`  - 股票 → ${data.table_stock}: ${data.stock_count ?? 0} 个标的`)
-          lines.push(`  - ETF → ${data.table_etf}: ${data.etf_count ?? 0} 个标的`)
-          if (skipped.length > 0) {
-            // 服务端说这些标的已经在下载了：复用进行中的任务，不再重复下
-            lines.push(
-              `  - 已在下载中（复用任务 #${jobId}，本次跳过）: ${skipped.join(", ")}`,
-            )
-          }
-          lines.push(
-            Number.isFinite(jobId) && jobId > 0
-              ? "\n进度在对话里的进度卡上轮询更新（每 3 秒一次）；也可以事后用 list_tables 核对结果。"
-              : "\n数据在后台异步下载（服务端未返回 job_id，无法跟踪进度），可用 list_tables 查看。",
-          )
-
-          // 等待下载完成：给了 wait_ms 就阻塞到终态，模型不用自己去轮询
-          let waitNote = ""
-          const waitMs = Math.min(Math.max(Number(wait_ms) || 0, 0), 180_000)
-          if (waitMs > 0 && Number.isFinite(jobId) && jobId > 0) {
-            const final = await waitJob(axios, jobId, waitMs)
-            const st = String(final.status ?? "")
-            if (st === "done") {
-              waitNote = `\n下载任务已完成：导入 ${final.total_rows ?? "?"} 行` +
-                (final.error ? `（${final.error}）` : "") + "。现在可以查表。"
-            } else if (st === "error" || st === "failed") {
-              waitNote = `\n下载任务失败：${final.error ?? "未知原因"}`
-            } else {
-              waitNote = `\n等待 ${Math.round(waitMs / 1000)} 秒后任务仍在进行，` +
-                `可用 job_status(action="job_status", job_id=${jobId}) 再查。`
-            }
-          }
-
-          lines.push(
-            "\n下载是异步的：数据落库前 query_quote 会查不到，这是正常现象。" +
-              "不要因为查不到就重复提交下载，也不用报能力缺口 —— " +
-              "要等它完成就用 job_status 查任务状态，或给 download_quote 传 wait_ms。",
-          )
-          if (waitNote) lines.push(waitNote)
-          const text = lines.join("\n")
-
-          // 没有 job_id 就没法关联事件 —— 退化成纯文本，不要造一张永远转圈的卡
-          if (!Number.isFinite(jobId) || jobId <= 0) return text
-
-          const spec: UiSpec = {
-            version: UI_SPEC_VERSION,
-            type: "progress",
-            title: `行情下载 · ${symbolText}`,
-            subtitle: `${freqLabel} · ${total} 个标的`,
-            params: {},
-            data: {
-              status: "running",
-              label: "已提交，等待服务端开始…",
-              // 与 service 的 DataStage 同序；reducer 按下标点亮
-              steps: ["下载数据", "数据体检", "入库", "补数据重试"],
-              step: 0,
-            },
-            binding: {
-              kind: "poll",
-              // 定时轮询服务端的任务状态
-              url: `${BASE_URL}/quote?job_id=${jobId}`,
-              intervalMs: 3000,
-              // 超时没拿到终态就判失败 —— 卡片不能一直转圈
-              timeoutMs: 300_000,
-            },
-          }
-
-          const artifact = makeArtifact("ui", spec.title, spec, {
-            subtitle: spec.subtitle,
-            source: `quote · #${jobId}`,
-            ui: { height: 150, collapsible: false },
-          })
-
-          return { text, artifact } as ToolArtifactResult
+          // 写操作：交给门禁生成待确认动作卡
+          return writeOpNotice("download_quote")
         }
 
         case "job_status": {
@@ -290,7 +410,6 @@ export const dataTool = tool(
 
         case "delete_quote": {
           const { table, symbol } = params
-          let normalizedSymbol = symbol
           if (table) {
             const tableErr = checkQuoteTableArg(table)
             if (tableErr) return tableErr
@@ -298,46 +417,14 @@ export const dataTool = tool(
           if (symbol) {
             const sym = normalizeSymbolArg(symbol)
             if (!sym.ok) return sym.error
-            normalizedSymbol = sym.value
           }
-          const target = table
-            ? (normalizedSymbol ? `${table}/${normalizedSymbol}` : table)
-            : "所有行情数据"
 
-          // 删除不可逆：产出待确认动作，用户点确认后才真删
-          const artifact = makeArtifact(
-            "action",
-            `删除行情数据 · ${target}`,
-            {
-              context: `即将删除行情数据：${target}。该操作不可撤销，删除后需要重新下载。`,
-              actions: [
-                {
-                  id: "confirm-delete-quote",
-                  kind: "data_manager.delete_quote",
-                  label: "确认删除",
-                  params: { table, symbol: normalizedSymbol },
-                  destructive: true,
-                  confirm: {
-                    title: `确认删除行情数据「${target}」？`,
-                    body: "删除后需要重新下载才能恢复，操作不可撤销。",
-                  },
-                  pendingLabel: "删除中…",
-                  doneLabel: "已删除",
-                },
-              ],
-            },
-            { subtitle: target, source: "data_manager · delete_quote" },
-          )
-
-          const text = [
-            `删除行情数据「${target}」需要用户确认 —— 已生成待确认动作卡。`,
-            `在用户点击「确认删除」之前，数据不会被删除。`,
-          ].join("\n")
-          return { text, artifact } as ToolArtifactResult
+          // 写操作：交给门禁生成待确认动作卡
+          return writeOpNotice("delete_quote")
         }
 
         case "import_quote": {
-          const { table, symbol, data: rows, adj } = params
+          const { table, symbol, data: rows } = params
           if (!table || !symbol || !rows) return "错误：import_quote 需要 table、symbol、data 参数"
 
           const tableErr = checkQuoteTableArg(table)
@@ -345,10 +432,8 @@ export const dataTool = tool(
           const sym = normalizeSymbolArg(symbol)
           if (!sym.ok) return sym.error
 
-          const res = await axios.post(`${BASE_URL}/quote/data`, {
-            action: "import", table, symbol: sym.value, data: rows, adj: adj ?? "hfq",
-          })
-          return `导入完成：${table}/${sym.value}，${res.data?.imported_rows ?? rows.length} 行。`
+          // 写操作：交给门禁生成待确认动作卡
+          return writeOpNotice("import_quote")
         }
 
         case "export_quote": {
@@ -436,53 +521,20 @@ export const dataTool = tool(
           const dateErr = checkDateRangeArg(start, end)
           if (dateErr) return dateErr
 
-          const res = await axios.post(`${BASE_URL}/finance`, {
-            code: sym.value,
-            category: category ?? "all",
-            ...(start ? { start } : {}),
-            ...(end ? { end } : {}),
-          })
-          return `**财务数据下载已触发** — 标的: ${sym.value}，类别: ${category ?? "all"}。\n${res.data?.status ?? ""}`
+          // 写操作：交给门禁生成待确认动作卡
+          return writeOpNotice("download_finance")
         }
 
         case "delete_finance": {
-          const { code, category } = params
+          const { code } = params
           if (!code) return "错误：delete_finance 需要 code 参数"
           const sym = normalizeSymbolArg(code, "code")
           if (!sym.ok) return sym.error
-          const target = `${sym.value}${category ? `/${category}` : ""}`
 
-          // 删除不可逆：产出待确认动作，用户点确认后才真删
-          const artifact = makeArtifact(
-            "action",
-            `删除财务数据 · ${target}`,
-            {
-              context: `即将删除财务数据：${target}。该操作不可撤销，删除后需要重新下载。`,
-              actions: [
-                {
-                  id: "confirm-delete-finance",
-                  kind: "data_manager.delete_finance",
-                  label: "确认删除",
-                  params: { code: sym.value, category },
-                  destructive: true,
-                  confirm: {
-                    title: `确认删除财务数据「${target}」？`,
-                    body: "删除后需要重新下载才能恢复，操作不可撤销。",
-                  },
-                  pendingLabel: "删除中…",
-                  doneLabel: "已删除",
-                },
-              ],
-            },
-            { subtitle: target, source: "data_manager · delete_finance" },
-          )
-
-          const text = [
-            `删除财务数据「${target}」需要用户确认 —— 已生成待确认动作卡。`,
-            `在用户点击「确认删除」之前，数据不会被删除。`,
-          ].join("\n")
-          return { text, artifact } as ToolArtifactResult
+          // 写操作：交给门禁生成待确认动作卡
+          return writeOpNotice("delete_finance")
         }
+
 
         // ========== 股票/指数/期货基础信息 ==========
 
@@ -519,7 +571,7 @@ export const dataTool = tool(
           const sym = normalizeSymbolArg(symbol)
           if (!sym.ok) return sym.error
 
-          const res = await axios.get(`${BASE_URL}/index/quote`, { params: { id: sym.value } })
+          const res = await axios.get(`${BASE_URL}/index`, { params: { action: 'quote', id: sym.value } })
           const d = res.data
           if (Array.isArray(d)) {
             return d.map((item: any) =>

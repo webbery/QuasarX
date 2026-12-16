@@ -172,6 +172,7 @@ export const AGENT_SYSTEM_PROMPTS: Record<AgentType, string> = {
   - 用 \`search(action="contract", keyword="<工具名>")\` 加载工具契约；加载后它的完整参数说明会自动进入你的工具列表
   - 直接用 \`ask_strategy\` 转交策略类问题（该工具常驻，无需加载）
   - 能力不足时用 \`report_gap\` 登记缺口，不要用相近的工具硬凑
+  - 写操作（下载 / 导入 / 删除 / 新建 / 训练模型）调用后不会执行，只会生成一张待确认动作卡 —— 向用户说明这一步会做什么，请他在卡片上确认，不要重复调用同一个写操作
 
   边界与转交：
   - 当前日期时间与精确计算：用常驻的 \`javascript\` 工具自己算，不要转交其它 Agent
@@ -213,6 +214,7 @@ export const AGENT_SYSTEM_PROMPTS: Record<AgentType, string> = {
   - 用 \`search(action="contract", keyword="<工具名>")\` 加载工具契约；加载后它的完整参数说明会自动进入你的工具列表
   - \`ask_risk\` / \`ask_portfolio\` / \`ask_chat\` 常驻，无需加载
   - 能力不足时用 \`report_gap\` 登记缺口，不要用相近的工具硬凑
+  - 写操作（下载 / 导入 / 删除 / 新建 / 训练模型）调用后不会执行，只会生成一张待确认动作卡 —— 向用户说明这一步会做什么，请他在卡片上确认，不要重复调用同一个写操作
   - 当前日期时间与精确计算：用常驻的 \`javascript\` 工具自己算，不要转交其它 Agent
 
   **策略查询**（用户问"有哪些策略""策略参数是什么""历史版本""service 上跑了哪些策略"时）：
@@ -244,6 +246,7 @@ export const AGENT_SYSTEM_PROMPTS: Record<AgentType, string> = {
   - 用 \`search(action="contract", keyword="<工具名>")\` 加载工具契约；加载后它的完整参数说明会自动进入你的工具列表
   - \`ask_chat\` 常驻，无需加载
   - 能力不足时用 \`report_gap\` 登记缺口，不要用相近的工具硬凑
+  - 写操作（下载 / 导入 / 删除 / 新建 / 训练模型）调用后不会执行，只会生成一张待确认动作卡 —— 向用户说明这一步会做什么，请他在卡片上确认，不要重复调用同一个写操作
   - 当前日期时间与精确计算：用常驻的 \`javascript\` 工具自己算，不要转交其它 Agent
 
   典型动线：
@@ -269,6 +272,7 @@ export const AGENT_SYSTEM_PROMPTS: Record<AgentType, string> = {
   - 用 \`search(action="contract", keyword="<工具名>")\` 加载工具契约；加载后它的完整参数说明会自动进入你的工具列表
   - \`ask_chat\` 常驻，无需加载
   - 能力不足时用 \`report_gap\` 登记缺口，不要用相近的工具硬凑
+  - 写操作（下载 / 导入 / 删除 / 新建 / 训练模型）调用后不会执行，只会生成一张待确认动作卡 —— 向用户说明这一步会做什么，请他在卡片上确认，不要重复调用同一个写操作
   - 当前日期时间与精确计算：用常驻的 \`javascript\` 工具自己算，不要转交其它 Agent
 
   ## 执行规范
@@ -287,6 +291,7 @@ export const AGENT_SYSTEM_PROMPTS: Record<AgentType, string> = {
   - 先看【能力地图】认域，再用 \`search(action="domain", keyword="<域 id 或要做的事>")\` 看域内的工具与动作
   - 用 \`search(action="contract", keyword="<工具名>")\` 加载工具契约；加载后它的完整参数说明会自动进入你的工具列表
   - 能力不足时用 \`report_gap\` 登记缺口，不要用相近的工具硬凑
+  - 写操作（下载 / 导入 / 删除 / 新建 / 训练模型）调用后不会执行，只会生成一张待确认动作卡 —— 向用户说明这一步会做什么，请他在卡片上确认，不要重复调用同一个写操作
   - 当前日期时间与精确计算：用常驻的 \`javascript\` 工具自己算，不要转交其它 Agent
 
   典型动线：

@@ -34,6 +34,7 @@ import {
   transferRoute,
   type CapabilityDomain,
 } from "./capabilityMap"
+import { accessMark, writeActionsOf } from "../tools/access"
 import type { AgentType } from "./types"
 
 export interface SearchToolDeps {
@@ -193,6 +194,10 @@ function formatEntry(
     const suffix = actions.length > shown.length ? ` 等 ${actions.length} 个` : ""
     hints.push(`操作：${shown.join(", ")}${suffix}`)
   }
+  const writeActions = writeActionsOf(entry.name)
+  if (writeActions.length) {
+    hints.push(`写操作（需确认）：${writeActions.join(", ")}`)
+  }
   if (extra) hints.push(extra)
   if (hints.length) parts.push(`  （${hints.join("；")}）`)
 
@@ -252,8 +257,11 @@ export function createSearchTool(deps: SearchToolDeps): StructuredToolInterface 
         lines.push(`- ${name}（常驻，无需加载契约）`)
         continue
       }
-      const actions = entry.actions.length ? ` → ${entry.actions.slice(0, MAX_ACTIONS).join(", ")}` : ""
-      lines.push(`- ${name}${actions}`)
+      const actions = entry.actions.length
+        ? ` → ${entry.actions.slice(0, MAX_ACTIONS).map((a) => `${accessMark(name, a)} ${a}`).join(", ")}`
+        : ""
+      const writeHint = entry.writeActions.length ? `（含写操作，需用户确认）` : ""
+      lines.push(`- ${name}${actions}${writeHint}`)
     }
     const gaps = domain.notCovered ?? []
     if (gaps.length) {
@@ -357,7 +365,12 @@ export function createSearchTool(deps: SearchToolDeps): StructuredToolInterface 
 
           onEnable(name)
 
-          const actions = entry.actions.length ? `\n可用 action：${entry.actions.join(", ")}` : ""
+          const actions = entry.actions.length
+            ? `\n可用 action：${entry.actions.map((a) => `${accessMark(entry.name, a)} ${a}`).join("，")}`
+            : ""
+          const writeNote = entry.writeActions.length
+            ? `\n注意：标 [写] 的 action 不会由你直接执行 —— 调用后只会生成一张待确认动作卡，需用户点击确认。`
+            : ""
           const params = entry.params ? `\n\n参数说明：\n${entry.params}` : ""
           const desc = entry.description.length > MAX_CONTRACT_CHARS
             ? `${entry.description.slice(0, MAX_CONTRACT_CHARS)}…（已截断，完整行为以工具校验为准）`
@@ -367,6 +380,7 @@ export function createSearchTool(deps: SearchToolDeps): StructuredToolInterface 
             : `已加载 **${entry.name}** 的契约，下一轮即可直接调用。`
           return [
             head,
+            writeNote,
             actions,
             ``,
             desc,

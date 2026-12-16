@@ -181,6 +181,7 @@ function actionIcon(action: ArtifactAction): string {
     case 'apply_patch':
       return 'fas fa-check'
     case 'run_backtest':
+    case 'backtest.run_backtest':
     case 'run_strategy':
       return 'fas fa-play'
     case 'stop_strategy':
@@ -192,7 +193,17 @@ function actionIcon(action: ArtifactAction): string {
     case 'data_manager.delete_quote':
     case 'data_manager.delete_finance':
     case 'strategy.delete_strategy':
+    case 'analysis.xgboost_delete':
       return 'fas fa-trash'
+    case 'data_manager.download_quote':
+    case 'data_manager.download_finance':
+      return 'fas fa-download'
+    case 'data_manager.import_quote':
+      return 'fas fa-file-import'
+    case 'strategy.create_strategy':
+      return 'fas fa-plus'
+    case 'analysis.xgboost_train':
+      return 'fas fa-cogs'
     default:
       return 'fas fa-bolt'
   }

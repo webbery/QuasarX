@@ -14,6 +14,8 @@
  * - 白名单内但契约未加载 → 自动预取契约再执行，并把契约要点回灌给模型
  * - 白名单外（越权域）→ 拒绝执行，原因写进 AI 消息，模型下一轮能看到并改走 ask_xxx
  * - 目录里没有的名字（幻觉）→ 拒绝，并列出本 Agent 可用工具
+ * - 读写门禁：动作未登记读写属性 → 拒绝执行（fail-closed）
+ * - 读写门禁：动作登记为「写」→ 不执行，产出待确认动作卡，用户点击后才执行
  *
  * 为什么每轮重绑而不是一次性 bindTools：
  *   一次性绑定要么把所有工具都塞进 prompt（21 个工具 ≈ 6500 tok/轮），
@@ -27,7 +29,8 @@ import { createLLM, getAgentConfig, AgentConfig } from ".";
 
 import { AgentType, AGENT_SYSTEM_PROMPTS, AGENT_TOOL_CONFIG, GraphStateType, AgentEvent, UsageReporter, MemoryRuntime } from "./types";
 import { INTERNAL_TOOL_AGENT_MAP } from "./internalTools";
-import { isToolArtifactResult, type ArtifactEnvelope } from "./artifacts";
+import { isToolArtifactResult, makeArtifact, type ActionKind, type ArtifactEnvelope } from "./artifacts";
+import { accessOf, writeSpecOf } from "../tools/access";
 import { getToolCatalog, type ToolCatalog } from "./toolCatalog";
 import { createSearchTool } from "./searchTool";
 import { capabilityOwner, renderCapabilityIndex, transferRoute } from "./capabilityMap";
@@ -169,6 +172,9 @@ export function stripToolCalls<T extends BaseMessage>(
     additional_kwargs: restKwargs,
   })
 }
+
+/** 门禁产卡的动作 id 序号：同一毫秒内产两张卡也不会撞 id */
+let gateActionSeq = 0;
 
 /**
  * Agent 执行函数：LLM → Tool Calling 循环 → 返回最终消息
@@ -409,6 +415,38 @@ async function runAgentLoop(
       });
     }
 
+    // 读写门禁（第一层）：动作必须登记读写属性，否则拒绝执行
+    // fail-closed —— 未登记 = 副作用未知 = 拒绝
+    for (const [tc] of executable) {
+      const action = (tc.args as any)?.action;
+      const access = accessOf(tc.name, action);
+      if (access) continue;
+
+      const entry = catalog?.get(tc.name);
+      const knownActions = entry?.actions ?? [];
+      const loadable = [...allowedSet].filter((n) => !n.startsWith("ask_"));
+      const reason = knownActions.length
+        ? [
+            `拒绝执行「${tc.name}」：动作「${action ?? "(未提供)"}」没有登记读写属性。`,
+            `该工具的动作：${knownActions.join(", ")}。`,
+            `未登记的动作一律拒绝执行 —— 防止漏标的写操作直接落库。`,
+          ].join("")
+        : [
+            `拒绝执行「${tc.name}」：该工具没有登记读写属性。`,
+            `未登记的工具一律拒绝执行 —— 防止漏标的写操作直接落库。`,
+            `本 Agent 可加载的工具：${loadable.join(", ")}。`,
+          ].join("");
+
+      executable.delete(tc);
+      refusals.push(reason);
+      onEvent?.({
+        agent: agentType,
+        content: reason,
+        eventType: "error",
+        timestamp: Date.now(),
+      });
+    }
+
     const keepCalls = toolCalls.filter((tc) => executable.has(tc));
     const aiMessage = sanitizeAiMessage(response, keepCalls, refusals);
 
@@ -430,6 +468,90 @@ async function runAgentLoop(
       if (INTERNAL_TOOL_AGENT_MAP[tc.name]) {
         // 内部 Tool：目标 Agent 由 Supervisor 决定，本 Agent 不再继续自问自答
         internalTarget = INTERNAL_TOOL_AGENT_MAP[tc.name];
+      }
+
+      // ★ 读写门禁（第二层）：写操作不直接执行 —— 产出待确认动作卡，用户点击后才执行
+      const writeAction = (tc.args as any)?.action;
+      if (accessOf(tc.name, writeAction) === "write") {
+        const spec = writeSpecOf(tc.name, writeAction);
+
+        // 没有执行规格 = fail-closed，拦住（此时调用已在 keepCalls 里，必须补 ToolMessage）
+        if (!spec) {
+          const msg =
+            `拒绝执行「${tc.name}」的写操作「${writeAction}」：没有登记执行规格，已拦截。`;
+          onEvent?.({
+            agent: agentType,
+            content: msg,
+            eventType: "error",
+            timestamp: Date.now(),
+          });
+          currentMessages.push(new ToolMessage({ content: msg, tool_call_id: tc.id ?? "" }));
+          continue;
+        }
+
+        // 工具自己产带确认按钮的产物（如 propose_update 的补丁卡）→ 放行
+        if (spec.gate !== "artifact") {
+          let desc;
+          try {
+            desc = await spec.describe(tc.args);
+          } catch (err) {
+            const msg =
+              `无法准备写操作「${tc.name}.${writeAction}」：` +
+              `${err instanceof Error ? err.message : String(err)}`;
+            onEvent?.({
+              agent: agentType,
+              content: msg,
+              eventType: "error",
+              timestamp: Date.now(),
+            });
+            currentMessages.push(new ToolMessage({ content: msg, tool_call_id: tc.id ?? "" }));
+            continue;
+          }
+
+          const artifact = makeArtifact(
+            "action",
+            desc.title,
+            {
+              context: desc.context,
+              actions: [
+                {
+                  // 动作 id 必须全局唯一：两张卡共用同一个 id 会共享 actionState
+                  id: `confirm-${tc.name}-${writeAction}-${gateActionSeq++}-${Date.now().toString(36)}`,
+                  kind: `${tc.name}.${writeAction}` as ActionKind,
+                  label: spec.label,
+                  params: tc.args ?? {},
+                  destructive: spec.destructive,
+                  confirm: desc.confirm,
+                  pendingLabel: spec.pendingLabel,
+                  doneLabel: spec.doneLabel,
+                },
+              ],
+            },
+            { source: `${tc.name} · ${writeAction}` },
+          );
+
+          onEvent?.({
+            agent: agentType,
+            content: `写操作待确认：${desc.title}`,
+            eventType: "artifact",
+            timestamp: Date.now(),
+            payload: artifact,
+          });
+
+          currentMessages.push(
+            new ToolMessage({
+              content: [
+                `【写操作 · 待用户确认】${desc.title}`,
+                desc.context,
+                ``,
+                `已生成待确认动作卡，用户点击「${spec.label}」后才会真正执行。`,
+                `不要重复调用这个动作 —— 直接向用户说明这一步会做什么，请他在卡片上确认。`,
+              ].join("\n"),
+              tool_call_id: tc.id ?? "",
+            }),
+          );
+          continue;
+        }
       }
 
       try {

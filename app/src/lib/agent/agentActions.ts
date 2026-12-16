@@ -6,22 +6,31 @@
  *
  * P0 接通：
  * - strategy.apply_patch  应用策略修改提案（写 historyStore）
- * - run_backtest          执行回测（走 useBacktestControl，不再靠 CustomEvent 桥接）
+ * - backtest.run_backtest 执行回测（读写门禁产卡用）
  * - open_panel            切换到指定分析面板
  *
  * P1 接通（走 app/src/composables/useStrategyControl.ts 统一 API）：
  * - run_strategy          远程启动策略（service mode: 1）
  * - stop_strategy         远程停止策略（service mode: 2）
  * - deploy_strategy       部署本地策略的最新版本到 service
+ *
+ * 写操作（tool.action）：门禁产待确认卡，用户点击后才执行，
+ * 副作用逻辑统一在 lib/tools/*.ts 的 executeXxx 里，这里只做转发。
  */
 
 import { registerAction } from './actionRegistry'
-import { makeArtifact, type PatchArtifact } from './artifacts'
-import { UI_SPEC_VERSION, type UiSpec } from '@/lib/ui/protocol'
-import { applyStrategyUpdate, deleteStrategyById } from '@/lib/tools/strategy'
-import { deleteQuoteData, deleteFinanceData } from '@/lib/tools/data'
+import { type PatchArtifact } from './artifacts'
+import { applyStrategyUpdate, executeCreateStrategy, executeDeleteStrategy } from '@/lib/tools/strategy'
+import {
+  executeDeleteFinance,
+  executeDeleteQuote,
+  executeDownloadFinance,
+  executeDownloadQuote,
+  executeImportQuote,
+} from '@/lib/tools/data'
+import { executeRunBacktest } from '@/lib/tools/backtest'
+import { executeXgboostDelete, executeXgboostTrain } from '@/lib/tools/analysis'
 import { useStrategyControl } from '@/composables/useStrategyControl'
-import { useBacktestControl } from '@/composables/useBacktestControl'
 import { useHistoryStore } from '@/stores/history'
 
 let registered = false
@@ -101,13 +110,52 @@ export function ensureAgentActionsRegistered(): void {
     return { ok: result.ok, message: result.message }
   })
 
-  /* ---------- 删除行情数据（不可逆，需用户点击确认） ---------- */
-  registerAction('data_manager.delete_quote', async (action) => {
-    const table = action.params?.table as string | undefined
-    const symbol = action.params?.symbol as string | undefined
+  /* ---------- 行情数据下载（写操作，需用户点击确认） ---------- */
+  registerAction('data_manager.download_quote', async (action, ctx) => {
     try {
-      const message = await deleteQuoteData({ table, symbol })
-      return { ok: true, message }
+      const result = await executeDownloadQuote(action.params ?? {}, {
+        emitArtifact: ctx.emitArtifact,
+      })
+      return { ok: true, message: result.text }
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e)
+      return { ok: false, message: `下载行情数据失败：${reason}` }
+    }
+  })
+
+  /* ---------- 财务数据下载（写操作，需用户点击确认） ---------- */
+  registerAction('data_manager.download_finance', async (action, ctx) => {
+    try {
+      const result = await executeDownloadFinance(action.params ?? {}, {
+        emitArtifact: ctx.emitArtifact,
+      })
+      return { ok: true, message: result.text }
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e)
+      return { ok: false, message: `下载财务数据失败：${reason}` }
+    }
+  })
+
+  /* ---------- 行情数据导入（写操作，需用户点击确认） ---------- */
+  registerAction('data_manager.import_quote', async (action, ctx) => {
+    try {
+      const result = await executeImportQuote(action.params ?? {}, {
+        emitArtifact: ctx.emitArtifact,
+      })
+      return { ok: true, message: result.text }
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e)
+      return { ok: false, message: `导入行情数据失败：${reason}` }
+    }
+  })
+
+  /* ---------- 删除行情数据（不可逆，需用户点击确认） ---------- */
+  registerAction('data_manager.delete_quote', async (action, ctx) => {
+    try {
+      const result = await executeDeleteQuote(action.params ?? {}, {
+        emitArtifact: ctx.emitArtifact,
+      })
+      return { ok: true, message: result.text }
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e)
       return { ok: false, message: `删除行情数据失败：${reason}` }
@@ -115,97 +163,81 @@ export function ensureAgentActionsRegistered(): void {
   })
 
   /* ---------- 删除财务数据（不可逆，需用户点击确认） ---------- */
-  registerAction('data_manager.delete_finance', async (action) => {
-    const code = action.params?.code as string | undefined
-    const category = action.params?.category as string | undefined
-    if (!code) {
-      return { ok: false, message: '缺少 code 参数，无法删除财务数据' }
-    }
+  registerAction('data_manager.delete_finance', async (action, ctx) => {
     try {
-      const message = await deleteFinanceData({ code, category })
-      return { ok: true, message }
+      const result = await executeDeleteFinance(action.params ?? {}, {
+        emitArtifact: ctx.emitArtifact,
+      })
+      return { ok: true, message: result.text }
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e)
       return { ok: false, message: `删除财务数据失败：${reason}` }
     }
   })
 
-  /* ---------- 删除策略图（不可逆，需用户点击确认） ---------- */
-  registerAction('strategy.delete_strategy', async (action) => {
-    const strategyId = action.params?.strategyId as string | undefined
-    if (!strategyId) {
-      return { ok: false, message: '缺少 strategyId 参数，无法删除策略图' }
-    }
+  /* ---------- 创建策略图（写操作，需用户点击确认） ---------- */
+  registerAction('strategy.create_strategy', async (action, ctx) => {
     try {
-      const message = await deleteStrategyById(strategyId)
-      return { ok: true, message }
+      const result = await executeCreateStrategy(action.params ?? {}, {
+        emitArtifact: ctx.emitArtifact,
+      })
+      return { ok: true, message: result.text }
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e)
+      return { ok: false, message: `创建策略图失败：${reason}` }
+    }
+  })
+
+  /* ---------- 删除策略图（不可逆，需用户点击确认） ---------- */
+  registerAction('strategy.delete_strategy', async (action, ctx) => {
+    try {
+      const result = await executeDeleteStrategy(action.params ?? {}, {
+        emitArtifact: ctx.emitArtifact,
+      })
+      return { ok: true, message: result.text }
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e)
       return { ok: false, message: `删除策略图失败：${reason}` }
     }
   })
 
-  /* ---------- 执行回测 ---------- */
-  registerAction('run_backtest', async (action, ctx) => {
-    const strategyId = action.params?.strategyId as string | undefined
-    const versionId = action.params?.versionId as string | undefined
-    const strategyName = action.params?.strategyName as string | undefined
-
-    if (!versionId) {
-      return { ok: false, message: '缺少 versionId，无法确定要回测的版本' }
-    }
-
-    // 从 historyStore 取该版本的策略图
-    const history = useHistoryStore()
-    let flowData: { nodes: any[]; edges: any[] } | null = null
+  /* ---------- 训练 XGBoost 模型（写操作，需用户点击确认） ---------- */
+  registerAction('analysis.xgboost_train', async (action, ctx) => {
     try {
-      flowData = await history.loadVersionFlowData(versionId)
+      const result = await executeXgboostTrain(action.params ?? {}, {
+        emitArtifact: ctx.emitArtifact,
+      })
+      return { ok: true, message: result.text }
     } catch (e) {
-      return { ok: false, message: `读取版本 ${versionId} 的策略图失败` }
+      const reason = e instanceof Error ? e.message : String(e)
+      return { ok: false, message: `XGBoost 训练失败：${reason}` }
     }
-    if (!flowData?.nodes?.length) {
-      return { ok: false, message: `版本 ${versionId} 没有可回测的策略图` }
+  })
+
+  /* ---------- 删除 XGBoost 模型（不可逆，需用户点击确认） ---------- */
+  registerAction('analysis.xgboost_delete', async (action, ctx) => {
+    try {
+      const result = await executeXgboostDelete(action.params ?? {}, {
+        emitArtifact: ctx.emitArtifact,
+      })
+      return { ok: true, message: result.text }
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e)
+      return { ok: false, message: `删除 XGBoost 模型失败：${reason}` }
     }
+  })
 
-    // 「策略名 + 时间戳」做本次回测的唯一标识：
-    // 后端把 script.id 原样回灌到 backtest_progress 的 strategy 字段，
-    // 前端据此把事件关联到这一次点击。不能用 strategyId ——
-    // 同一策略连续回测时两次的进度会串到同一张卡上。
-    const runKey = `${strategyName || strategyId || 'backtest'}@${Date.now()}`
-
-    // 先出进度卡，再阻塞执行 —— 回测是分钟级，等 handler 返回才建卡用户全程看不到反馈
-    const title = `回测进度 · ${strategyName ?? strategyId ?? '策略'}`
-    const spec: UiSpec = {
-      version: UI_SPEC_VERSION,
-      type: 'progress',
-      title,
-      subtitle: `版本 ${versionId}`,
-      params: {},
-      data: { status: 'running', label: '准备回测…' },
-      binding: {
-        kind: 'sse',
-        event: 'backtest_progress',
-        match: { strategy: runKey },
-        // 服务端自己 300s 就超时返回，进度每 200ms 推一次
-        timeoutMs: 600_000,
-      },
+  /* ---------- 执行回测（门禁产卡用：tool.action） ---------- */
+  registerAction('backtest.run_backtest', async (action, ctx) => {
+    try {
+      const result = await executeRunBacktest(action.params ?? {}, {
+        emitArtifact: ctx.emitArtifact,
+      })
+      return { ok: true, message: result.text }
+    } catch (e) {
+      const reason = e instanceof Error ? e.message : String(e)
+      return { ok: false, message: `执行回测失败：${reason}` }
     }
-    ctx.emitArtifact?.(
-      makeArtifact('ui', title, spec, {
-        subtitle: `版本 ${versionId}`,
-        source: `backtest · ${runKey}`,
-        ui: { height: 150, collapsible: false },
-      }),
-    )
-
-    const result = await useBacktestControl().run({
-      script: flowData,
-      versionId,
-      strategyId,
-      strategyName,
-      runKey,
-    })
-    return { ok: result.success, message: result.message }
   })
 
   /* ---------- 打开已有分析面板 ---------- */

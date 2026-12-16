@@ -84,6 +84,15 @@ export type ActionKind =
   | 'data_manager.delete_quote'
   | 'data_manager.delete_finance'
   | 'strategy.delete_strategy'
+  // 写操作：由读写门禁统一产出待确认卡，用户点击后才执行
+  | 'data_manager.download_quote'
+  | 'data_manager.download_finance'
+  | 'data_manager.import_quote'
+  | 'strategy.create_strategy'
+  | 'analysis.xgboost_train'
+  | 'analysis.xgboost_delete'
+  // 开放字符串：门禁按 "tool.action" 动态生成 kind
+  | (string & {})
 
 export interface ArtifactAction {
   id: string
@@ -183,6 +192,26 @@ export type AgentArtifact = PatchArtifact | ActionArtifact | UiArtifact
 export interface ToolArtifactResult {
   text: string
   artifact?: ArtifactEnvelope
+}
+
+/* ============================================================================
+ * 写操作执行
+ * ========================================================================== */
+
+/**
+ * 写操作执行上下文
+ *
+ * 长任务要先出进度卡再执行 —— execute 拿它把卡片立刻推出去。
+ */
+export interface ActionExecContext {
+  /** 立即推一张产物到触发动作的消息上 */
+  emitArtifact?: (artifact: ArtifactEnvelope) => void
+}
+
+/** 写操作执行结果 */
+export interface ActionExecResult {
+  /** 执行结果的一句话描述（显示在动作按钮旁） */
+  text: string
 }
 
 /* ============================================================================

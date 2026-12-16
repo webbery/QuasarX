@@ -22,6 +22,7 @@
  */
 
 import type { AgentType } from "./types"
+import { allWriteActions } from "../tools/access"
 
 /** 能力域 */
 export interface CapabilityDomain {
@@ -41,8 +42,6 @@ export interface CapabilityDomain {
   notCovered?: Array<{ topic: string; routeTo?: AgentType }>
   /** 前置条件：不满足时工具应返回 precondition_failed */
   requires?: string[]
-  /** 副作用动作（"tool.action"）—— 这些动作不会直接执行，要用户确认 */
-  mutations?: string[]
   /** 意图关键词：模糊检索兜底用（同义说法） */
   keywords?: string[]
 }
@@ -59,7 +58,7 @@ export const CAPABILITY_DOMAINS: CapabilityDomain[] = [
     title: "行情与基础数据",
     scenarios: "下载/查询/导出行情与财务数据、股票·指数·期货列表、实时价格快照",
     limits: [
-      "删除类动作（delete_quote / delete_finance）必须由用户确认后执行",
+      "写操作（download_quote / download_finance / import_quote / delete_quote / delete_finance）不会由你直接执行 —— 调用后生成待确认动作卡，用户点击后才执行",
       "无逐笔成交与 Level-2 行情",
       "下载是异步任务：数据落库前 query_quote / list_tables 查不到是正常状态，不是能力缺口",
       "不要因为查不到就重复提交下载 —— 服务端会复用进行中的任务",
@@ -67,7 +66,6 @@ export const CAPABILITY_DOMAINS: CapabilityDomain[] = [
     ],
     tools: ["data_manager", "quote"],
     owner: "strategy",
-    mutations: ["data_manager.delete_quote", "data_manager.delete_finance"],
     notCovered: [
       { topic: "实盘下单 / 委托报单" },
       { topic: "Level-2 逐笔与盘口" },
@@ -80,13 +78,12 @@ export const CAPABILITY_DOMAINS: CapabilityDomain[] = [
     scenarios: "创建/修改策略图、查询策略与历史版本、执行回测、查看策略绩效",
     limits: [
       "修改策略图一律走提案模式：只产出 diff，用户确认后才写入",
-      "删除策略图需要用户确认",
+      "新建（create_strategy）与删除（delete_strategy）策略图需要用户确认",
       "策略图必须包含 input / signal / portfolio / execution 四类节点",
       "回测是分钟级异步任务，先推进度卡再等待",
     ],
     tools: ["strategy", "backtest"],
     owner: "strategy",
-    mutations: ["strategy.update_strategy", "strategy.delete_strategy"],
     notCovered: [{ topic: "策略部署到实盘 service", routeTo: "strategy" }],
     keywords: ["策略", "回测", "策略图", "节点", "参数", "版本", "绩效"],
   },
@@ -288,16 +285,6 @@ export function domainsForTool(toolName: string): CapabilityDomain[] {
 }
 
 /**
- * 该动作是否是「需用户确认的副作用动作」
- *
- * 命中即表示：工具不该直接执行，而应产出待确认动作（见 tools/data.ts、tools/strategy.ts）。
- */
-export function isMutationAction(toolName: string, action: string): boolean {
-  const key = `${toolName}.${action}`
-  return CAPABILITY_DOMAINS.some((d) => (d.mutations ?? []).includes(key))
-}
-
-/**
  * 该工具的能力归属说明（越权拒绝时告诉模型「这事归谁管」）
  *
  * 找不到归属 → 系统整体没有这个能力 → 应该 report_gap，而不是硬凑。
@@ -359,7 +346,7 @@ export function renderCapabilityIndex(agent: AgentType, allowed: Set<string>): s
   }
 
   lines.push("")
-  lines.push("带副作用的动作（删除数据 / 部署 / 启动策略 / 写策略图）不会由你直接执行，产出动作由用户点击确认。")
+  lines.push("写操作（下载 / 导入 / 删除 / 新建 / 训练模型）不会由你直接执行 —— 调用后生成待确认动作卡，用户点击确认后才执行。")
   lines.push('域内详情（限制 / 前置 / 动作清单 / 不覆盖）：search(action="domain", keyword="<域 id>")')
   lines.push('单个工具的完整契约：search(action="contract", keyword="<工具名>")，加载后下一轮即可调用')
   lines.push("地图里没有的能力不要硬凑：用 report_gap 登记缺口，说明哪一步做不到、原因和替代方案。")
@@ -443,7 +430,7 @@ const SPECIAL_TOOLS = new Set(["ui", "skill", "search", "report_gap"])
  * 查四类漂移：
  * - 域里写了目录里没有的工具（改名/删除后忘了改地图）
  * - 目录里有工具没进任何域（成了检索不到的能力）
- * - mutations 声明的动作在工具 schema 里不存在（门禁形同虚设）
+ * - 写动作所属的工具不在任何域里（模型看不到这个能力，写操作成了死角）
  * - 白名单与域的覆盖关系断裂
  */
 export function verifyCapabilityMap(
@@ -471,15 +458,13 @@ export function verifyCapabilityMap(
     }
   }
 
-  // 3) mutations 声明的动作必须真实存在于该工具的 action 枚举
-  for (const d of CAPABILITY_DOMAINS) {
-    for (const mutation of d.mutations ?? []) {
-      const [toolName, action] = mutation.split(".")
-      const entry = byName.get(toolName)
-      if (!entry) continue
-      if (!entry.actions.includes(action)) {
-        issues.push(`能力域 ${d.id} 声明的副作用动作「${mutation}」在工具里不存在（工具的 action 枚举改了？）`)
-      }
+  // 3) 每个写动作所属的工具必须落在某个能力域里
+  //    写动作是「要用户确认」的动作，模型看不到它就永远不会触发 —— 死角
+  const allTools = new Set(CAPABILITY_DOMAINS.flatMap((d) => d.tools))
+  for (const key of allWriteActions()) {
+    const [toolName] = key.split(".")
+    if (!allTools.has(toolName)) {
+      issues.push(`写动作「${key}」所属的工具不在任何能力域内 —— 模型看不到这个能力`)
     }
   }
 

@@ -12,15 +12,20 @@
  * - covariance_matrix（+ labels）→ LLM 直接给矩阵，送后端做诊断
  *
  * 与 backtest 的依赖方向：analysis → backtest（复用 buildChartFromResult），单向无环。
+ *
+ * 写操作（xgboost_train / xgboost_delete）不在工具层直接执行：
+ * 只做参数校验并返回待确认提示，副作用在同文件的 `executeXxx` 里。
  */
 
 import { tool } from "@langchain/core/tools"
 import { z } from "zod"
 import { applyAuthHeader, getAuthToken } from "./common/auth"
 import { checkDateRangeArg, normalizeSymbolListArg } from "./common/args"
+import { writeOpNotice } from "./common/writeOps"
 import { buildChartFromResult } from "./backtest"
 import { detectAnomalies, type TimeSeries } from "@/lib/chartData"
 import { useHistoryStore } from "@/stores/history"
+import type { ActionExecContext, ActionExecResult } from "@/lib/agent/artifacts"
 
 const BASE_URL = "/v0"
 
@@ -120,6 +125,80 @@ function formatAnomalies(
     lines.push(`   值: ${a.value.toFixed(4)} | 变化: ${(a.changePct * 100).toFixed(2)}% | Z-Score: ${a.zScore.toFixed(1)}`)
   }
   return lines
+}
+
+/* ============================================================================
+ * 写操作执行函数（副作用代码所在）
+ * ========================================================================== */
+
+/**
+ * 训练 XGBoost 模型（写操作）
+ *
+ * 训完返回模型 ID、评估指标与特征重要度。
+ */
+export async function executeXgboostTrain(
+  params: any,
+  ctx?: ActionExecContext,
+): Promise<ActionExecResult> {
+  const { strategyGraph, label, params: xgbParams } = params ?? {}
+  if (!strategyGraph) throw new Error("xgboost_train 需要 strategyGraph 参数（策略图 JSON）")
+  if (!label) throw new Error("xgboost_train 需要 label 参数（标签配置）")
+
+  const axios = await getAxios()
+  const res = await axios.post(`${BASE_URL}/ml`, {
+    action: "train",
+    script: JSON.stringify(strategyGraph),
+    label,
+    ...(xgbParams ? { params: xgbParams } : {}),
+  })
+  const d = res.data
+  if (!d) throw new Error("XGBoost 训练无结果")
+
+  const lines = [`**XGBoost 训练完成** — 模型 ID: ${d.model_id}`]
+  lines.push(`  训练集: ${d.n_train}，测试集: ${d.n_test}，特征数: ${d.n_features}`)
+  lines.push(`  最佳迭代: ${d.best_iteration ?? "N/A"}`)
+
+  if (d.eval_metrics) {
+    lines.push("\n**评估指标**：")
+    for (const [k, v] of Object.entries(d.eval_metrics)) {
+      lines.push(`  ${k}: ${formatNumber(v as number)}`)
+    }
+  }
+
+  if (d.feature_importance && d.features) {
+    const pairs = d.features.map((name: string, i: number) => ({
+      name, importance: d.feature_importance[i] ?? 0,
+    }))
+    pairs.sort((a: any, b: any) => b.importance - a.importance)
+    lines.push("\n**特征重要性 Top 10**：")
+    for (const p of pairs.slice(0, 10)) {
+      lines.push(`  ${p.name}: ${formatNumber(p.importance)}`)
+    }
+  }
+
+  if (d.learning_curve) {
+    const lc = d.learning_curve
+    const lastTrain = lc.train?.[lc.train.length - 1]
+    const lastTest = lc.test?.[lc.test.length - 1]
+    if (lastTrain !== undefined) lines.push(`\n学习曲线终点: train=${formatNumber(lastTrain)}, test=${formatNumber(lastTest ?? NaN)}`)
+  }
+
+  return { text: lines.join("\n") }
+}
+
+/** 释放 XGBoost 模型（写操作） */
+export async function executeXgboostDelete(
+  params: any,
+  ctx?: ActionExecContext,
+): Promise<ActionExecResult> {
+  const { model_id: modelId } = params ?? {}
+  if (!modelId) throw new Error("xgboost_delete 需要 model_id 参数")
+
+  const axios = await getAxios()
+  await axios.post(`${BASE_URL}/ml`, {
+    action: "delete", model_id: modelId,
+  })
+  return { text: `模型 ${modelId} 已释放。` }
 }
 
 /* ============================================================================
@@ -287,49 +366,12 @@ export const analysisTool = tool(
         // ========== XGBoost ==========
 
         case "xgboost_train": {
-          const { strategyGraph, label, params: xgbParams } = params
+          const { strategyGraph, label } = params
           if (!strategyGraph) return "错误：xgboost_train 需要 strategyGraph 参数（策略图 JSON）"
           if (!label) return "错误：xgboost_train 需要 label 参数（标签配置）"
 
-          const res = await axios!.post(`${BASE_URL}/ml`, {
-            action: "train",
-            script: JSON.stringify(strategyGraph),
-            label,
-            ...(xgbParams ? { params: xgbParams } : {}),
-          })
-          const d = res.data
-          if (!d) return "XGBoost 训练无结果"
-
-          const lines = [`**XGBoost 训练完成** — 模型 ID: ${d.model_id}`]
-          lines.push(`  训练集: ${d.n_train}，测试集: ${d.n_test}，特征数: ${d.n_features}`)
-          lines.push(`  最佳迭代: ${d.best_iteration ?? "N/A"}`)
-
-          if (d.eval_metrics) {
-            lines.push("\n**评估指标**：")
-            for (const [k, v] of Object.entries(d.eval_metrics)) {
-              lines.push(`  ${k}: ${formatNumber(v as number)}`)
-            }
-          }
-
-          if (d.feature_importance && d.features) {
-            const pairs = d.features.map((name: string, i: number) => ({
-              name, importance: d.feature_importance[i] ?? 0,
-            }))
-            pairs.sort((a: any, b: any) => b.importance - a.importance)
-            lines.push("\n**特征重要性 Top 10**：")
-            for (const p of pairs.slice(0, 10)) {
-              lines.push(`  ${p.name}: ${formatNumber(p.importance)}`)
-            }
-          }
-
-          if (d.learning_curve) {
-            const lc = d.learning_curve
-            const lastTrain = lc.train?.[lc.train.length - 1]
-            const lastTest = lc.test?.[lc.test.length - 1]
-            if (lastTrain !== undefined) lines.push(`\n学习曲线终点: train=${formatNumber(lastTrain)}, test=${formatNumber(lastTest ?? NaN)}`)
-          }
-
-          return lines.join("\n")
+          // 写操作：交给门禁生成待确认动作卡
+          return writeOpNotice("xgboost_train")
         }
 
         case "xgboost_shap": {
@@ -371,10 +413,8 @@ export const analysisTool = tool(
           const { model_id } = params
           if (!model_id) return "错误：xgboost_delete 需要 model_id 参数"
 
-          await axios!.post(`${BASE_URL}/ml`, {
-            action: "delete", model_id,
-          })
-          return `模型 ${model_id} 已释放。`
+          // 写操作：交给门禁生成待确认动作卡
+          return writeOpNotice("xgboost_delete")
         }
 
         // ========== Monte Carlo ==========

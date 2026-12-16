@@ -7,6 +7,9 @@
  * - 获取当前策略图
  * - 更新/删除策略图
  * - 根据描述创建策略图
+ *
+ * 写操作（create_strategy / delete_strategy）不在工具层直接执行：
+ * 只做参数校验并返回待确认提示，副作用在同文件的 `executeXxx` 里。
  */
 
 import { tool } from "@langchain/core/tools"
@@ -15,7 +18,15 @@ import { createStrategyNode, getAllNodes, getNode, searchNodes } from "../nodes"
 import { useHistoryStore } from "@/stores/history"
 import { applyAuthHeader } from "./common/auth"
 import { checkDateRangeArg } from "./common/args"
-import { makeArtifact, type ArtifactAction, type PatchOp, type ToolArtifactResult } from "@/lib/agent/artifacts"
+import { writeOpNotice } from "./common/writeOps"
+import {
+  makeArtifact,
+  type ActionExecContext,
+  type ActionExecResult,
+  type ArtifactAction,
+  type PatchOp,
+  type ToolArtifactResult,
+} from "@/lib/agent/artifacts"
 
 // === 策略图 CRUD（使用 historyStore 管理）===
 
@@ -578,6 +589,46 @@ async function createStrategy(name: string, data: any): Promise<string> {
     JSON.stringify(flowData, null, 2),
     `\`\`\``
   ].join('\n')
+}
+
+/* ============================================================================
+ * 写操作执行函数（副作用代码所在）
+ * ========================================================================== */
+
+/**
+ * 创建策略图（写操作）
+ *
+ * 写入 historyStore：新建策略 + 存首个版本。
+ */
+export async function executeCreateStrategy(
+  params: any,
+  ctx?: ActionExecContext,
+): Promise<ActionExecResult> {
+  const data = params?.data
+  if (!data) throw new Error("create_strategy 需要提供 data 参数（策略图 JSON）")
+
+  const strategyName = data.graph?.name || data.name || "未命名策略"
+  const text = await createStrategy(strategyName, data)
+  // createStrategy 用文案返回结构校验失败，这里转成 Error
+  if (text.includes("创建失败")) throw new Error(text)
+
+  return { text }
+}
+
+/**
+ * 删除策略图（写操作，不可逆）
+ *
+ * 删策略 + 全部版本历史 + 本地模型文件。
+ */
+export async function executeDeleteStrategy(
+  params: any,
+  ctx?: ActionExecContext,
+): Promise<ActionExecResult> {
+  const keyword = params?.keyword
+  if (!keyword) throw new Error("delete_strategy 需要提供 keyword 参数（策略 id）")
+
+  const text = await deleteStrategyById(keyword)
+  return { text }
 }
 
 // === Signal 公式语法文档 ===
@@ -1403,8 +1454,8 @@ export const strategyTool = tool(
 
       case "create_strategy": {
         if (!data) return "错误：create_strategy 需要提供 data 参数（策略图 JSON）"
-        const strategyName = data.graph?.name || data.name || "未命名策略"
-        return await createStrategy(strategyName, data)
+        // 写操作：交给门禁生成待确认动作卡
+        return writeOpNotice("create_strategy")
       }
 
       case "update_strategy": {
@@ -1432,40 +1483,8 @@ export const strategyTool = tool(
 
       case "delete_strategy": {
         if (!keyword) return "错误：delete_strategy 需要提供 keyword 参数（策略 id）"
-
-        const historyStore = useHistoryStore()
-        const target = historyStore.strategies.find((s) => s.id === keyword)
-
-        // 删除不可逆：产出待确认动作，用户点确认后才真删
-        const artifact = makeArtifact(
-          "action",
-          `删除策略图 · ${target?.name ?? keyword}`,
-          {
-            context: `即将删除策略图「${target?.name ?? keyword}」及其全部版本历史。该操作不可撤销。`,
-            actions: [
-              {
-                id: "confirm-delete-strategy",
-                kind: "strategy.delete_strategy",
-                label: "确认删除",
-                params: { strategyId: keyword },
-                destructive: true,
-                confirm: {
-                  title: `确认删除策略图「${target?.name ?? keyword}」？`,
-                  body: "该策略的全部版本历史会一并删除，操作不可撤销。",
-                },
-                pendingLabel: "删除中…",
-                doneLabel: "已删除",
-              },
-            ],
-          },
-          { subtitle: keyword, source: "strategy · delete_strategy" },
-        )
-
-        const text = [
-          `删除策略图「${target?.name ?? keyword}」需要用户确认 —— 已生成待确认动作卡。`,
-          `在用户点击「确认删除」之前，策略图不会被删除。`,
-        ].join("\n")
-        return { text, artifact } as ToolArtifactResult
+        // 写操作：交给门禁生成待确认动作卡
+        return writeOpNotice("delete_strategy")
       }
 
       // === 语法和约束文档 ===
