@@ -486,6 +486,12 @@ select option {
     flex: 1;
     margin: 0;
 }
+.filter-hint {
+    color: #888;
+    font-size: 11px;
+    white-space: nowrap;
+    align-self: center;
+}
 
 /* ── 数据列表表格 ── */
 .quote-data-table {

@@ -4,7 +4,7 @@ import axios from 'axios'
 import sseService from '@/ts/SSEService'
 import PromptDialog from '../PromptDialog.vue'
 import StrategyPoolSelect from './StrategyPoolSelect.vue'
-import { isAShareStock } from '@/lib/symbol'
+import { isAShareStock, symbolMatches } from '@/lib/symbol'
 import SymbolCode from '../SymbolCode.vue'
 import { useRemoteStrategies } from './composables/useRemoteStrategies'
 import { useIsLoggedIn } from './composables/useSession'
@@ -43,6 +43,8 @@ const financeDeleting = ref(false)
 const financeLoading = ref(false)
 const financeLoaded = ref(false)
 const financePage = ref(1)
+// 标的筛选（前端过滤已加载的列表，不回后端）
+const financeSymbolFilter = ref('')
 const selectedFinance = ref(new Set<string>())
 const categoryNameMap: Record<string, string> = {
     profit: '盈利能力', operation: '营运能力', growth: '成长能力',
@@ -71,12 +73,27 @@ const financeFlatItems = computed(() => {
     return result
 })
 
-const pagedFinanceItems = computed(() => {
-    const start = (financePage.value - 1) * pageSize.value
-    return financeFlatItems.value.slice(start, start + pageSize.value)
+// 按标的筛选（前端过滤，不回后端）：支持 600519 / 600519.SH / sh.600519 / 沪
+const filteredFinanceItems = computed(() => {
+    const q = financeSymbolFilter.value.trim()
+    if (!q) return financeFlatItems.value
+    return financeFlatItems.value.filter(item => symbolMatches(item.symbol, q))
 })
 
-const financeTotalPages = computed(() => Math.ceil(financeFlatItems.value.length / pageSize.value))
+const pagedFinanceItems = computed(() => {
+    const start = (financePage.value - 1) * pageSize.value
+    return filteredFinanceItems.value.slice(start, start + pageSize.value)
+})
+
+const financeTotalPages = computed(() => Math.ceil(filteredFinanceItems.value.length / pageSize.value))
+
+// 筛选条件变化 → 回到第一页，否则可能停在已被过滤掉的空页上
+watch(financeSymbolFilter, () => { financePage.value = 1 })
+
+const clearFinanceSymbolFilter = () => {
+    financeSymbolFilter.value = ''
+    financePage.value = 1
+}
 
 const financeItemKey = (item: any) => `${item.category}|${item.symbol}`
 
@@ -261,6 +278,7 @@ const onLoadFinanceData = async () => {
             params, headers: { 'Authorization': token || '' }
         })
         financeTables.value = resp.data.tables || []
+        financePage.value = 1
         financeStatus.value = `查询完成，共 ${financeFlatItems.value.length} 条记录`
     } catch (err: any) {
         financeStatus.value = `查询失败: ${err.response?.data?.message || err.message}`
@@ -548,7 +566,22 @@ const onBatchUpdateFinance = async () => {
                 {{ financeStatus }}
             </div>
 
-            <div v-if="financeTables.length > 0" class="quote-data-table">
+            <!-- 标的筛选：只过滤已加载的列表，不重新请求后端 -->
+            <div class="symbol-search-row">
+                <div class="search-item">
+                    <span class="search-label">标的代码</span>
+                    <input type="text" placeholder="如 600519 / sh.600519 / 沪（留空显示全部）"
+                           v-model="financeSymbolFilter" @input="financePage = 1" />
+                </div>
+                <button v-if="financeSymbolFilter" class="btn btn-sm" @click="clearFinanceSymbolFilter">
+                    <i class="fas fa-times"></i> 清除
+                </button>
+                <span v-if="financeSymbolFilter" class="filter-hint">
+                    匹配 {{ filteredFinanceItems.length }} / {{ financeFlatItems.length }} 条
+                </span>
+            </div>
+
+            <div v-if="financeTables.length > 0 && filteredFinanceItems.length > 0" class="quote-data-table">
             <div class="table-scroll">
                 <table class="data-table">
                     <thead class="sticky-header">
@@ -592,11 +625,15 @@ const onBatchUpdateFinance = async () => {
                     <button class="page-btn" :disabled="financePage === 1" @click="financePage--">
                         <i class="fas fa-angle-left"></i>
                     </button>
-                    <span class="page-info">第 {{ financePage }} / {{ financeTotalPages }} 页（共 {{ financeFlatItems.length }} 条）</span>
+                    <span class="page-info">第 {{ financePage }} / {{ financeTotalPages }} 页（共 {{ filteredFinanceItems.length }} 条，总计 {{ financeFlatItems.length }} 条）</span>
                     <button class="page-btn" :disabled="financePage === financeTotalPages" @click="financePage++">
                         <i class="fas fa-angle-right"></i>
                     </button>
                 </div>
+            </div>
+
+            <div v-if="financeTables.length > 0 && filteredFinanceItems.length === 0" class="empty-text">
+                <i class="fas fa-search"></i> 无匹配的标的，请调整筛选条件
             </div>
         </div>
 
