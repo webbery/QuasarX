@@ -199,7 +199,7 @@ _svr.Delete(API_VERSION api_name, [this](const httplib::Request & req, httplib::
 #define API_RISK_STATUS     "/risk/status"
 #define API_RISK_RESET      "/risk/reset-breaker"
 #define API_RISK_FACTOR     "/risk/factor"
-#define API_INDEX           "/index/quote"
+#define API_INDEX           "/index"
 #define API_MONTECARLO      "/predict/montecarlo"
 #define API_FINITE_DIFF     "/predict/finite_diff"
 #define API_DATA_SYNC       "/data/sync"
@@ -504,6 +504,7 @@ void Server::Regist() {
     REGIST_GET(API_RISK_STATUS);
     REGIST_POST(API_RISK_RESET);
     REGIST_GET(API_RISK_FACTOR);
+    REGIST_POST(API_RISK_FACTOR);
     REGIST_GET(API_VOLATILITY);
     REGIST_GET(API_TIME_SERIES);
     REGIST_POST(API_TIME_SERIES);
@@ -1409,6 +1410,11 @@ void Server::Schedules(time_t t) {
     if (ltm->tm_hour >= 3) {
         RepairDailyData();
     }
+
+    // 04:00-15:00 计算并更新系统性相关 ρ
+    if (ltm->tm_hour >= 4 && ltm->tm_hour < 15) {
+        RefreshSystemicFactor();
+    }
 }
 
 void Server::RefreshMarginStockList(nng_socket sseSock) {
@@ -1485,6 +1491,117 @@ ScopedSocket OpenSseSocket() {
     return sock;
 }
 
+Vector<symbol_t> ParseIndexConstituentsCsv(const String& csv_path) {
+    Vector<symbol_t> result;
+    Vector<String> cols;
+    if (!DownloadBase::ReadCsvHeader(csv_path, cols)) return result;
+
+    int c_symbol = DownloadBase::ColIndex(cols, "symbol");
+    int c_code = DownloadBase::ColIndex(cols, "code");
+    int c_board = DownloadBase::ColIndex(cols, "board");
+    if (c_symbol < 0 && c_code < 0) return result;
+
+    std::ifstream ifs(csv_path);
+    if (!ifs.is_open()) return result;
+    std::string line;
+    std::getline(ifs, line);
+    Set<symbol_t> seen;
+    while (std::getline(ifs, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        Vector<String> fields = DownloadBase::SplitCsvLine(line);
+        auto field = [&](int idx) -> String {
+            if (idx < 0 || idx >= static_cast<int>(fields.size())) return String();
+            return trim(fields[idx]);
+        };
+        String symbol = field(c_symbol);
+        String code = field(c_code);
+        String board = field(c_board);
+        if (code.empty() && !symbol.empty()) {
+            const size_t dot = symbol.find('.');
+            code = dot == String::npos ? symbol : symbol.substr(0, dot);
+        }
+        if (symbol.empty() && !code.empty()) symbol = code + ".SH";
+        if (symbol.empty() || IsBShareConstituent(code, board)) continue;
+        const String internal = toInternalSymbol(symbol);
+        if (internal.empty()) continue;
+        symbol_t sym = to_symbol(internal);
+        if (sym._symbol == 0) continue;
+        if (seen.insert(sym).second) result.push_back(sym);
+    }
+    return result;
+}
+
+void ExportSystemicDailyCsv(const String& dbPath, const Vector<symbol_t>& symbols,
+                            const String& endDay) {
+    auto& quoteDB = QuoteDB::instance();
+    if (!quoteDB.isInitialized()) {
+        WARN("[DataRefresh] QuoteDB 未初始化，跳过系统性因子日线导出");
+        return;
+    }
+    const String dir = dbPath + "/stock_hfq/daily";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    String startDay;
+    if (!endDay.empty()) {
+        const time_t end = FromStr(endDay, "%Y-%m-%d");
+        if (end != static_cast<time_t>(-1)) {
+            startDay = ToString(ShiftDay(end, -3 * 365), "%Y-%m-%d");
+        }
+    }
+
+    int written = 0;
+    int empty = 0;
+    int failed = 0;
+    for (const auto& sym : symbols) {
+        if (is_etf(sym)) continue;
+        const String internal = get_symbol(sym);
+        const String external = toExternalSymbol(internal);
+        if (external.empty()) continue;
+        auto bars = quoteDB.query("stock_1d", internal, startDay, "", 1 << 30);
+        if (bars.empty()) {
+            ++empty;
+            continue;
+        }
+        const String finalPath = dir + "/" + external + ".csv";
+        const String tmpPath = finalPath + ".tmp";
+        std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) {
+            ++failed;
+            continue;
+        }
+        ofs.precision(15);
+        ofs << "datetime,open,close,high,low,volume,turnover\n";
+        for (const auto& bar : bars) {
+            String dt = bar.datetime.size() >= 10 ? bar.datetime.substr(0, 10) : bar.datetime;
+            if (dt.empty()) continue;
+            const double o = bar.adj_open > 0 ? bar.adj_open : bar.open;
+            const double c = bar.adj_close > 0 ? bar.adj_close : bar.close;
+            const double h = bar.adj_high > 0 ? bar.adj_high : bar.high;
+            const double l = bar.adj_low > 0 ? bar.adj_low : bar.low;
+            ofs << dt << ',' << o << ',' << c << ',' << h << ',' << l << ','
+                << bar.volume << ',' << bar.turnover << '\n';
+        }
+        ofs.close();
+        if (!ofs) {
+            ++failed;
+            std::filesystem::remove(tmpPath, ec);
+            continue;
+        }
+        std::filesystem::remove(finalPath, ec);
+        std::filesystem::rename(tmpPath, finalPath, ec);
+        if (ec) {
+            ++failed;
+            WARN("[DataRefresh] 导出 {} 日线失败: {}", external, ec.message());
+            std::filesystem::remove(tmpPath, ec);
+        } else {
+            ++written;
+        }
+    }
+    INFO("[DataRefresh] 系统性因子日线导出: 写入 {} 个, 无数据 {} 个, 失败 {} 个 -> {}",
+         written, empty, failed, dir);
+}
+
 }  // namespace
 
 Vector<symbol_t> Server::CollectStrategySymbols() {
@@ -1503,6 +1620,65 @@ Vector<symbol_t> Server::CollectStrategySymbols() {
             WARN("[DataRefresh] GetPools({}) failed", name);
         }
     }
+    return result;
+}
+
+Vector<symbol_t> Server::CollectIndexConstituentSymbols() {
+    const String dbPath = _config->GetDatabasePath();
+    const String outDir = dbPath + "/index_constituents";
+    const String csvPath = outDir + "/index_cons_000001_constituents.csv";
+
+    if (!std::filesystem::exists(csvPath)) {
+        std::error_code ec;
+        std::filesystem::create_directories(outDir, ec);
+        String interpreter = PythonEnv::fromConfig(_config->GetRawConfig()).resolve("");
+#ifdef _WIN32
+        if (interpreter == "python3") interpreter = PYTHON_CMD;
+#endif
+        Vector<String> args;
+        args.push_back("--index");
+        args.push_back("000001");
+        args.push_back("--out-dir");
+        args.push_back(outDir);
+        String output;
+        if (!DownloadBase::RunScript(interpreter, "fetch_index_constituents.py", args, output)) {
+            WARN("[DataRefresh] 抓取上证指数成份股失败: {}", output.substr(0, 300));
+        }
+    }
+
+    Vector<symbol_t> symbols = ParseIndexConstituentsCsv(csvPath);
+    if (symbols.empty()) {
+        const String legacyPath = outDir + "/sse_000001.csv";
+        if (std::filesystem::exists(legacyPath)) {
+            symbols = ParseIndexConstituentsCsv(legacyPath);
+        }
+    }
+    if (symbols.empty()) {
+        WARN("[DataRefresh] 未读取到上证指数成份股名单: {}", csvPath);
+    } else {
+        INFO("[DataRefresh] 上证指数成份股 {} 只（排除 B 股）", symbols.size());
+    }
+    return symbols;
+}
+
+Vector<symbol_t> Server::CollectQuoteSymbols(Vector<symbol_t>* strategySymbols,
+                                             Vector<symbol_t>* indexSymbols) {
+    const Vector<symbol_t> indexSyms = CollectIndexConstituentSymbols();
+    const Vector<symbol_t> strategySyms = CollectStrategySymbols();
+    if (indexSymbols) *indexSymbols = indexSyms;
+    if (strategySymbols) *strategySymbols = strategySyms;
+
+    Vector<symbol_t> result;
+    Set<symbol_t> seen;
+    auto append = [&](const Vector<symbol_t>& list) {
+        for (auto sym : list) {
+            if (seen.insert(sym).second) result.push_back(sym);
+        }
+    };
+    append(indexSyms);
+    append(strategySyms);
+    INFO("[DataRefresh] 待刷新行情: 上证成分 {} 只 + 策略池 {} 只 -> 合并去重 {} 只",
+         indexSyms.size(), strategySyms.size(), result.size());
     return result;
 }
 
@@ -1859,9 +2035,11 @@ void Server::RunQuoteRefresh(const String& targetDay) {
     String interpreter = PythonEnv::fromConfig(_config->GetRawConfig()).resolve("");
     String quoteDir = dbPath + "/quote";
 
-    Vector<symbol_t> symbols = CollectStrategySymbols();
+    Vector<symbol_t> strategySymbols;
+    Vector<symbol_t> indexSymbols;
+    Vector<symbol_t> symbols = CollectQuoteSymbols(&strategySymbols, &indexSymbols);
     if (symbols.empty()) {
-        WARN("[DataRefresh] 没有策略池标的，跳过行情刷新");
+        WARN("[DataRefresh] 没有待刷新标的，跳过行情刷新");
         return;
     }
 
@@ -1871,10 +2049,18 @@ void Server::RunQuoteRefresh(const String& targetDay) {
     // 远大于并行省下的那点时间（历史上有过 OOM）。
     static const char* kFreqs[] = {"daily", "5m", "15m", "30m", "60m"};
     bool allOk = true;
+    bool dailyOk = false;
 
     for (const char* freq : kFreqs) {
+        const bool isDaily = String(freq) == "daily";
+        const Vector<symbol_t>& freqSymbols = isDaily ? symbols : strategySymbols;
+        if (freqSymbols.empty()) {
+            INFO("[DataRefresh] 没有策略池标的，跳过行情 {}", freq);
+            continue;
+        }
+
         QuoteData data(interpreter, freq);
-        data.SetSymbols(symbols);
+        data.SetSymbols(freqSymbols);
         data.SetEndDate(targetDay);
 
         DataPipeline pipeline(data);
@@ -1891,6 +2077,11 @@ void Server::RunQuoteRefresh(const String& targetDay) {
         });
 
         if (n < 0) allOk = false;
+        if (isDaily && n >= 0) dailyOk = true;
+    }
+
+    if (dailyOk && !indexSymbols.empty()) {
+        ExportSystemicDailyCsv(dbPath, indexSymbols, targetDay);
     }
 
     if (allOk) {
@@ -2051,6 +2242,64 @@ void Server::RepairDailyData() {
                         })._dispatched) {
         INFO("[DataRefresh] 开始补数据，目标交易日 {}", target);
     }
+}
+
+void Server::RefreshSystemicFactor() {
+    if (!_refreshState || !_dataPool) return;
+
+    const String target = DataPipeline::TargetTradingDay();
+    if (!_refreshState->NeedRefresh("systemic", target)) return;
+
+    if (DispatchDataJob("systemic", g_dataJobSeq.fetch_add(1),
+                        [this, target]() { RunSystemicFactorRefresh(target); })._dispatched) {
+        INFO("[SystemicFactor] 开始计算系统性相关 ρ，目标交易日 {}", target);
+    }
+}
+
+void Server::RunSystemicFactorRefresh(const String& targetDay) {
+    ScopedSocket sse = OpenSseSocket();
+
+    const Vector<symbol_t> constituentSymbols = CollectIndexConstituentSymbols();
+    std::vector<std::string> symbols;
+    symbols.reserve(constituentSymbols.size());
+    for (const auto& sym : constituentSymbols) {
+        std::string external = toExternalSymbol(get_symbol(sym));
+        if (!external.empty()) symbols.push_back(std::move(external));
+    }
+    symbols = normalizeSymbols(symbols);
+    if (symbols.empty()) {
+        String msg = "上证指数成份股名单为空，无法计算系统性相关 ρ";
+        WARN("[SystemicFactor] {}", msg);
+        SendSSE(sse.get(), "schedule_error", {
+            {"task", "systemic_factor"},
+            {"message", msg},
+            {"date", targetDay}
+        });
+        return;
+    }
+
+    std::string err;
+    const bool ok = RiskFactorHandler::PrecomputeSystemic(
+        _config->GetDatabasePath(), symbols, "", "", &err);
+    if (!ok) {
+        String msg = fmt::format("系统性相关 ρ 计算失败: {}", err);
+        WARN("[SystemicFactor] {}", msg);
+        SendSSE(sse.get(), "schedule_error", {
+            {"task", "systemic_factor"},
+            {"message", msg},
+            {"date", targetDay}
+        });
+        return;
+    }
+
+    _refreshState->MarkDone("systemic", targetDay);
+    INFO("[SystemicFactor] 系统性相关 ρ 已更新: {} 只标的, 目标交易日 {}",
+         symbols.size(), targetDay);
+    SendSSE(sse.get(), "systemic_factor", {
+        {"status", "completed"},
+        {"date", targetDay},
+        {"symbols", std::to_string(symbols.size())}
+    });
 }
 
 ExchangeInterface* Server::GetExchange(ExchangeType type) {

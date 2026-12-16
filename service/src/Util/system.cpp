@@ -38,6 +38,8 @@
 #endif
 #include <vector>
 #include <fstream>
+#include <algorithm>
+#include "Util/string_algorithm.h"
 #include "server.h"
 
 #ifdef HAVE_CUDA
@@ -1335,6 +1337,40 @@ std::string toInternalSymbol(const std::string& symbol) {
     if (second == "sz" || second == "szse") return "sz." + first;
     if (second == "bj") return "bj." + first;
     return second + "." + first;
+}
+
+std::string toExternalSymbol(const std::string& symbol) {
+    const std::string internal = toInternalSymbol(symbol);
+    const size_t dot = internal.find('.');
+    if (dot == std::string::npos) return internal;
+    const std::string prefix = internal.substr(0, dot);
+    const std::string code = internal.substr(dot + 1);
+    if (prefix != "sh" && prefix != "sz" && prefix != "bj") return internal;
+    std::string ex = prefix;
+    for (auto& c : ex) c = static_cast<char>(::toupper(static_cast<unsigned char>(c)));
+    return code + "." + ex;
+}
+
+std::vector<std::string> normalizeSymbols(const std::vector<std::string>& symbols) {
+    std::vector<std::string> normalized;
+    normalized.reserve(symbols.size());
+    for (const std::string& raw : symbols) {
+        const std::string sym = trim(raw);
+        if (sym.empty()) continue;
+        const std::string external = toExternalSymbol(sym);
+        if (external.empty()) continue;
+        normalized.push_back(external);
+    }
+    std::sort(normalized.begin(), normalized.end());
+    normalized.erase(std::unique(normalized.begin(), normalized.end()), normalized.end());
+    return normalized;
+}
+
+bool IsBShareConstituent(const std::string& code, const std::string& board) {
+    const std::string c = trim(code);
+    if (c.size() == 6 && c.compare(0, 3, "900") == 0) return true;
+    const std::string b = trim(board);
+    return !b.empty() && (b[0] == 'B' || b.rfind("B股", 0) == 0);
 }
 
 

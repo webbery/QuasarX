@@ -276,6 +276,12 @@ private:
     /// 三类数据依次补一遍（由 RepairDailyData 在数据线程池里调用）
     void RunDataRepair(const String& targetDay);
 
+    /// 凌晨 04:00 系统性相关 ρ 预计算入口：目标交易日未计算则提交数据线程池
+    void RefreshSystemicFactor();
+
+    /// 计算并更新系统性相关 ρ（由 RefreshSystemicFactor 在数据线程池里调用）
+    void RunSystemicFactorRefresh(const String& targetDay);
+
     /// 把一条数据任务交给数据线程池。
     ///
     /// 同一个标的只允许一个任务在下载：requested 里已经在同频任务中下载的标的
@@ -340,7 +346,8 @@ private:
                                   std::function<Map<String, String>(const DataJobResult&)> finished,
                                   std::function<DataJobResult(const JobProgress&, const Set<symbol_t>&)> run);
 
-    /// 行情链路（按频率逐个跑 QuoteData，串行以免同时拉起多个 python 进程）
+    /// 行情更新函数：按频率逐个跑 QuoteData，串行以免同时拉起多个 python 进程。
+    /// 标的来自 CollectQuoteSymbols（上证指数成份股排除 B 股 + 策略池）。
     void RunQuoteRefresh(const String& targetDay);
 
     /// 两融链路
@@ -351,6 +358,14 @@ private:
 
     /// 收集所有活跃策略的标的池（去重）
     Vector<symbol_t> CollectStrategySymbols();
+
+    /// 收集上证指数(000001)成份股（排除 B 股：900xxx / board=B股）
+    Vector<symbol_t> CollectIndexConstituentSymbols();
+
+    /// 标的收集函数：合并「上证指数成份股（排除 B 股）」与「策略池标的」并去重。
+    /// strategySymbols / indexSymbols 非空时分别回填两个子集，供更新函数按频率使用。
+    Vector<symbol_t> CollectQuoteSymbols(Vector<symbol_t>* strategySymbols = nullptr,
+                                         Vector<symbol_t>* indexSymbols = nullptr);
 
     /// 刷新融资融券（可做空）标的名单：拉 tools/fetch_shortable_stocks.py 并全量重写
     /// FinanceDB::margin_stock。由 Schedules 在每周六的日终时点调用。

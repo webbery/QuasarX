@@ -11,4 +11,6 @@ public:
 private:
     int _times;
 
+    /// GET /v0/index?action=constituents —— 指数成份股名单
+    void getConstituents(const httplib::Request& req, httplib::Response& res);
 };

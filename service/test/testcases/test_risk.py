@@ -3,12 +3,12 @@
 
 范式同 test_cusum_api.py：Python 独立算期望值 → 调 API → 对比。
 
-- 合成 universe：24 只标的 × 90 个交易日写入 {data_root}/stock_hfq/daily/，
-  文件名 910001.SH.csv ~ 910024.SH.csv（避开真实标的），session 结束时删除。
-- 收益结构：910001~910012 前 45 天 +1%、后 45 天 -1%（覆盖奇偶规则）；
-  910013~910024 奇号 +1%、偶号 -1%。因此每日涨跌家数完全可预测：
-  前 45 天 U=18/D=6，后 45 天 U=6/D=18（M=24），B=(U-D)/M=±0.5。
-- 所有请求都显式携带 24 个 symbol，绝不触发默认全量 universe 计算。
+- 合成 universe：36 只标的 × 90 个交易日写入 {data_root}/stock_hfq/daily/，
+  文件名 910001.SH.csv ~ 910036.SH.csv（避开真实标的），session 结束时删除。
+- 收益结构：910001~910018 前 45 天 +1%、后 45 天 -1%（覆盖奇偶规则）；
+  910019~910036 奇号 +1%、偶号 -1%。因此每日涨跌家数完全可预测：
+  前 45 天 U=27/D=9，后 45 天 U=9/D=27（M=36），B=(U-D)/M=±0.5。
+- 所有请求都显式携带 36 个 symbol。
 
 服务不可用（ConnectionError）或端点 404 / 501 时，相关用例整组 skip。
 """
@@ -42,9 +42,9 @@ from tool import (  # noqa: E402
 
 API_URL = f"{BASE_URL}/risk/factor"
 VERIFY_SSL = False
-TIMEOUT = 180            # 秒；24 只 × 90 天，正常远小于此
+TIMEOUT = 180            # 秒
 
-N_STOCKS = 24
+N_STOCKS = 36
 N_DAYS = 90
 FLIP_DAY = 45            # 0-based：第 46 个交易日切换 regime
 START_DATE = date(2024, 1, 2)
@@ -97,10 +97,10 @@ def _trading_days(start: date, count: int) -> List[date]:
 def _daily_return(stock_no: int, day_no: int) -> float:
     """1-based 标的序号、0-based 交易日序号 → 当日收益。
 
-    910001~910012 前 45 天 +1%、后 45 天 -1%（覆盖奇偶规则）；
-    910013~910024 奇号 +1%、偶号 -1%。
+    910001~910018 前 45 天 +1%、后 45 天 -1%（覆盖奇偶规则）；
+    910019~910036 奇号 +1%、偶号 -1%。
     """
-    if stock_no <= 12:
+    if stock_no <= 18:
         return 0.01 if day_no < FLIP_DAY else -0.01
     return 0.01 if stock_no % 2 == 1 else -0.01
 
@@ -236,7 +236,6 @@ def risk_api(auth_token, synthetic_universe):
     def _query(action: str, symbol: str | None = None, interval: str = "1d") -> dict:
         return {
             "action": action,
-            # 永远显式传 24 只合成标的，避免默认全量 universe 计算
             "symbol": symbol if symbol is not None else synthetic_universe["symbol_param"],
             "start": synthetic_universe["start"],
             "end": synthetic_universe["end"],
@@ -494,4 +493,123 @@ def test_weekly_interval_has_fewer_points(risk_api):
     assert weekly_rows, "interval=1w 返回空数组"
     assert len(weekly_rows) < len(daily_rows), (
         f"1w 点数应少于 1d: 1d={len(daily_rows)}, 1w={len(weekly_rows)}"
+    )
+
+
+# ============================================================
+# POST body 传标的集
+# ============================================================
+
+def _post(auth_token, body: dict) -> requests.Response:
+    if auth_token is None:
+        pytest.skip(f"服务不可用（{API_URL} 登录失败）")
+    headers = {"Authorization": auth_token} if auth_token else {}
+    try:
+        return requests.post(
+            API_URL,
+            json=body,
+            headers=headers,
+            verify=VERIFY_SSL,
+            timeout=TIMEOUT,
+        )
+    except requests.exceptions.ConnectionError as exc:
+        pytest.skip(f"服务不可用（{API_URL}）: {exc}")
+
+
+def _post_body(synthetic_universe, symbols) -> dict:
+    return {
+        "action": "systemic",
+        "symbols": symbols,
+        "start": synthetic_universe["start"],
+        "end": synthetic_universe["end"],
+        "interval": "1d",
+    }
+
+
+def test_post_systemic_matches_get(auth_token, synthetic_universe):
+    """POST body 传 symbols 与 GET 传 symbol 结果一致。"""
+    symbols = synthetic_universe["symbols"]
+    resp = _post(auth_token, _post_body(synthetic_universe, symbols))
+    body = _ok_json(resp, "POST action=systemic")
+    post_rows = body.get("systemic") or []
+    assert post_rows, "POST 返回的 systemic 为空"
+
+    get_resp = requests.get(
+        API_URL,
+        params={
+            "action": "systemic",
+            "symbol": ",".join(symbols),
+            "start": synthetic_universe["start"],
+            "end": synthetic_universe["end"],
+            "interval": "1d",
+        },
+        headers={"Authorization": auth_token} if auth_token else {},
+        verify=VERIFY_SSL,
+        timeout=TIMEOUT,
+    )
+    get_rows = _ok_json(get_resp, "GET action=systemic").get("systemic") or []
+    assert len(post_rows) == len(get_rows)
+    for post_row, get_row in zip(post_rows, get_rows):
+        assert post_row["date"] == get_row["date"]
+        assert post_row["up"] == get_row["up"]
+        assert post_row["down"] == get_row["down"]
+        assert_close(float(post_row["rho"]), float(get_row["rho"]), label=post_row["date"])
+
+
+def test_post_dedup_symbols(auth_token, synthetic_universe):
+    """symbols 里重复的标的不会在涨跌家数里重复计数。"""
+    symbols = synthetic_universe["symbols"]
+    resp = _post(auth_token,
+                 _post_body(synthetic_universe, symbols + symbols))
+    rows = _ok_json(resp, "POST 重复 symbols").get("systemic") or []
+    assert rows, "POST 返回的 systemic 为空"
+    m = len(symbols)
+    for row in rows:
+        assert row["n_stocks"] == m, (
+            f"{row['date']}: n_stocks={row['n_stocks']}，重复标的应被去重为 {m}"
+        )
+
+
+def test_post_accepts_internal_symbol_format(auth_token, synthetic_universe):
+    """symbols 接受 sh.910001 内部格式，与 910001.SH 结果一致。"""
+    external = synthetic_universe["symbols"]
+    internal = [f"sh.{code.split('.')[0]}" for code in external]
+
+    resp_ext = _post(auth_token, _post_body(synthetic_universe, external))
+    resp_int = _post(auth_token, _post_body(synthetic_universe, internal))
+    rows_ext = _ok_json(resp_ext, "POST 外部格式").get("systemic") or []
+    rows_int = _ok_json(resp_int, "POST 内部格式").get("systemic") or []
+    assert rows_ext and rows_int
+    assert len(rows_ext) == len(rows_int)
+    for ext_row, int_row in zip(rows_ext, rows_int):
+        assert ext_row["date"] == int_row["date"]
+        assert ext_row["up"] == int_row["up"]
+        assert ext_row["down"] == int_row["down"]
+
+
+def test_post_missing_symbols_returns_400(auth_token, synthetic_universe):
+    """POST 不传 symbols → 400。"""
+    resp = _post(auth_token, {
+        "action": "systemic",
+        "start": synthetic_universe["start"],
+        "end": synthetic_universe["end"],
+    })
+    assert resp.status_code == 400, (
+        f"缺 symbols 应返回 400，实际 {resp.status_code}: {resp.text[:300]}"
+    )
+
+
+def test_get_without_symbol_returns_400(auth_token, synthetic_universe):
+    """GET 不传 symbol → 400。"""
+    if auth_token is None:
+        pytest.skip(f"服务不可用（{API_URL} 登录失败）")
+    resp = requests.get(
+        API_URL,
+        params={"action": "systemic"},
+        headers={"Authorization": auth_token} if auth_token else {},
+        verify=VERIFY_SSL,
+        timeout=TIMEOUT,
+    )
+    assert resp.status_code == 400, (
+        f"缺 symbol 应返回 400，实际 {resp.status_code}: {resp.text[:300]}"
     )

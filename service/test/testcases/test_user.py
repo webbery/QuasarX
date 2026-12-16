@@ -33,7 +33,7 @@ class TestUser:
         }
         if auth_token and len(auth_token) > 10:  # 确保 token 非空且长度有效
             kwargs['headers'] = {'Authorization': auth_token}
-        response = requests.get(f"{BASE_URL}/index/quote", **kwargs)
+        response = requests.get(f"{BASE_URL}/index", params={'action': 'quote'}, **kwargs)
         data = check_response(response)
         assert len(data) > 0
         assert 'code' in data[0]

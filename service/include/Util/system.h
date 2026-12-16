@@ -231,6 +231,16 @@ bool is_null(symbol_t);
 // 将 CODE.EXCHANGE 或 BaoStock 格式转为 sh.000001 / sz.159919
 std::string toInternalSymbol(const std::string& csv_stem);
 
+// 将 sh.000001 / 000001 转回外部符号格式 000001.SH
+// 接受 600000.SH、sh.600000、600000（裸代码按 toInternalSymbol 的规则推断交易所）
+std::string toExternalSymbol(const std::string& symbol);
+
+// 标的列表归一化：去首尾空白 → 外部符号格式（600000.SH）→ 去重 → 排序
+std::vector<std::string> normalizeSymbols(const std::vector<std::string>& symbols);
+
+// 上证 B 股（900xxx 或板块标记为 B 股）
+bool IsBShareConstituent(const std::string& code, const std::string& board);
+
 template <>
 struct fmt::formatter<symbol_t> {
     constexpr auto parse(format_parse_context& ctx) {

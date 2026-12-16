@@ -1,5 +1,5 @@
 /**
- * 系统性相关因子：GET /v0/risk/factor?action=systemic
+ * 系统性相关因子：POST /v0/risk/factor
  *
  * 口径见 Hansen & Zheng (2026)《Systemic Correlation by Simple Counting》：
  * 用成分股每日涨跌家数算系统一致性 ρ(τ•)，映射到相关尺度，值越大越同步。
@@ -14,12 +14,29 @@ const REQUEST_TIMEOUT = 180_000
 /** 分位参照窗口：近一年 ≈ 250 个交易日 */
 const PERCENTILE_WINDOW = 250
 
+/** 成分股名单，进程内缓存一次（名单很少变） */
+let constituentsCache: string[] | null = null
+
+/** 取计算 universe：默认上证综指成分股 */
+async function fetchConstituents(): Promise<string[]> {
+  if (constituentsCache) return constituentsCache
+  const { data } = await axios.get('/v0/index', { params: { action: 'constituents' } })
+  const rows = Array.isArray(data) ? data : []
+  const symbols = rows
+    .filter((row: any) => Array.isArray(row) && typeof row[0] === 'string' && row[0])
+    .map((row: any) => String(row[0]))
+  if (!symbols.length) throw new Error('成分股名单为空')
+  constituentsCache = symbols
+  return symbols
+}
+
 function describeError(err: any): string {
   const status = err?.response?.status
   const body = err?.response?.data
   const detail = String(body?.why || body?.error || '')
 
   if (status === 401) return '未登录，无法读取系统性相关因子'
+  if (status === 400) return `请求参数不合法：${detail || body?.fix || '未知错误'}`
   if (status === 503) {
     if (detail.includes('stock_hfq')) return '服务端缺少复权日线数据（data/stock_hfq/daily）'
     return `服务端数据未就绪：${detail || '数据目录缺失'}`
@@ -65,10 +82,12 @@ export function useSystemicFactor() {
     if (!series.value.length) status.value = 'loading'
     error.value = ''
     try {
-      const { data } = await axios.get('/v0/risk/factor', {
-        params: { action: 'systemic', interval: '1d' },
-        timeout: REQUEST_TIMEOUT,
-      })
+      const symbols = await fetchConstituents()
+      const { data } = await axios.post(
+        '/v0/risk/factor',
+        { action: 'systemic', symbols, interval: '1d' },
+        { timeout: REQUEST_TIMEOUT },
+      )
       const rows = Array.isArray(data?.systemic) ? data.systemic : []
       const parsed: SystemicPoint[] = rows
         .filter((r: any) => r && typeof r.date === 'string' && Number.isFinite(Number(r.rho)))

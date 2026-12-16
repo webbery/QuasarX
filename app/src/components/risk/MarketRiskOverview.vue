@@ -30,7 +30,7 @@
       <!-- 涨跌统计卡片 -->
       <div class="risk-card">
         <div class="card-icon"><i class="fas fa-balance-scale"></i></div>
-        <div class="card-label">涨跌统计</div>
+        <div class="card-label">上证涨跌统计</div>
         <div class="card-value">
           <span class="up">{{ props.data.advanceCount > 0 ? props.data.advanceCount : '--' }}</span>
           /

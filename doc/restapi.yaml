@@ -704,25 +704,57 @@ paths:
                   count:
                     type: integer
 
-  /index/quote:
+  /index:
     get:
       summary: get index info
-      description: 获取指数信息
-      tags: 
+      description: |
+        获取指数信息，用 `action` 区分：
+
+        - `quote`：指数行情（缺省）
+        - `constituents`：指数成份股名单
+      tags:
         - Index
       parameters:
+        - in: query
+          name: action
+          schema:
+            type: string
+            enum: [quote, constituents]
+            default: quote
+          description: 取哪类指数数据
         - in: query
           name: id
           schema:
             type: string
-          description: 要获取的指数代码,多个时用逗号分开
+          description: 要获取的指数代码,多个时用逗号分开（action=quote）
+        - in: query
+          name: index
+          schema:
+            type: string
+            default: '000001'
+          description: 指数代码（action=constituents），如 000001 / 000300
+        - in: query
+          name: refresh
+          schema:
+            type: string
+            enum: ['0', '1']
+            default: '0'
+          description: action=constituents 时是否强制重新抓取名单
       responses:
         '200':
-          description: An array of stocks
+          description: action=quote 返回指数行情数组；action=constituents 返回 [symbol, name] 数组
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/IndexQuote"
+                oneOf:
+                  - $ref: "#/components/schemas/IndexQuote"
+                  - $ref: "#/components/schemas/IndexConstituents"
+        '400':
+          description: invalid parameters
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
   /market/shibor:
     get:
       summary: Shibor 银行间同业拆借利率
@@ -1118,7 +1150,7 @@ paths:
           schema:
             type: string
           description: |
-            systemic：计算 universe（成分股集合），缺省为指数成分股全集；
+            systemic：计算 universe（成分股集合），由调用方指定，必填；
             liquidity：多个合约或者指定的持仓
           example: 600000.SH,600036.SH
         - in: query
@@ -1140,6 +1172,71 @@ paths:
             enum: [1d, 1w, 1m]
             default: 1d
           description: 采样频率
+      responses:
+        '200':
+          description: 风险因子序列
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RiskFactorResponse"
+        '400':
+          description: invalid parameters
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    post:
+      summary: 风险因子（系统性相关 / 流动性）
+      security:
+        - BearerAuth: []
+      description: |
+        与 GET 相同的计算，参数放在 JSON body 里。
+
+        计算 universe（标的集）必须由调用方传入。全市场 2000+ 只标的的
+        名单放不进 URL（请求行上限 8KB），大集合走本接口。
+
+        `action` 为 `systemic`/`all` 时 `symbols` 必填；`liquidity` 不需要。
+      tags:
+        - Risk
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                action:
+                  type: string
+                  enum: [all, systemic, liquidity]
+                  default: all
+                symbols:
+                  oneOf:
+                    - type: array
+                      items:
+                        type: string
+                    - type: string
+                  description: 计算 universe，数组或逗号分隔字符串；接受 sh.600000 与 600000.SH 两种写法
+                  example: ["sh.600000", "sh.600004"]
+                start:
+                  oneOf:
+                    - type: integer
+                    - type: string
+                  description: 起始时间，Unix 秒或 YYYY-MM-DD
+                  example: 1672531200
+                end:
+                  oneOf:
+                    - type: integer
+                    - type: string
+                  description: 结束时间，Unix 秒或 YYYY-MM-DD
+                  example: 1767225599
+                interval:
+                  type: string
+                  enum: [1d, 1w, 1m]
+                  default: 1d
+            example:
+              action: systemic
+              symbols: ["sh.600000", "sh.600004"]
+              interval: 1d
       responses:
         '200':
           description: 风险因子序列
@@ -4407,7 +4504,20 @@ components:
         change:
           type: number
           description: 涨跌幅
-    
+
+    IndexConstituents:
+      type: array
+      description: 成份股列表，每项为 [symbol, name]，symbol 为内部格式 sh.600000
+      items:
+        type: array
+        minItems: 2
+        maxItems: 2
+        items:
+          type: string
+      example:
+        - ["sh.600000", "浦发银行"]
+        - ["sh.600004", "白云机场"]
+
     Quote:
       type: object
       properties:

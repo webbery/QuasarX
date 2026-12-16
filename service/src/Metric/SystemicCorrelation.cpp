@@ -1,4 +1,5 @@
 #include "Metric/SystemicCorrelation.h"
+#include "Util/string_algorithm.h"
 
 #include <algorithm>
 #include <array>
@@ -29,14 +30,6 @@ double Clamp(double v, double lo, double hi) {
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
-std::string Trim(const std::string& s) {
-    size_t b = 0;
-    size_t e = s.size();
-    while (b < e && std::isspace(static_cast<unsigned char>(s[b])) != 0) ++b;
-    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1])) != 0) --e;
-    return s.substr(b, e - b);
-}
-
 std::string ToStd(const String& s) { return std::string(s.c_str()); }
 
 std::vector<std::string> SplitCsv(const std::string& line) {
@@ -44,13 +37,13 @@ std::vector<std::string> SplitCsv(const std::string& line) {
     std::string cur;
     for (char ch : line) {
         if (ch == ',') {
-            out.push_back(Trim(cur));
+            out.push_back(trim(cur));
             cur.clear();
         } else if (ch != '\r' && ch != '\n') {
             cur.push_back(ch);
         }
     }
-    out.push_back(Trim(cur));
+    out.push_back(trim(cur));
     return out;
 }
 

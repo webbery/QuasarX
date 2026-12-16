@@ -2,12 +2,13 @@
 #include "server.h"
 #include "Metric/SystemicCorrelation.h"
 #include "Util/datetime.h"
+#include "Util/string_algorithm.h"
+#include "Util/system.h"
 #include "json.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
-#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -30,62 +31,6 @@ void SendError(httplib::Response& res, int status, const std::string& error,
     res.set_content(body.dump(), "application/json");
 }
 
-std::string Trim(const std::string& s) {
-    const size_t begin = s.find_first_not_of(" \t\r\n");
-    if (begin == std::string::npos) return "";
-    const size_t end = s.find_last_not_of(" \t\r\n");
-    return s.substr(begin, end - begin + 1);
-}
-
-bool IsAllDigits(const std::string& s) {
-    if (s.empty()) return false;
-    for (const char ch : s) {
-        if (ch < '0' || ch > '9') return false;
-    }
-    return true;
-}
-
-std::vector<std::string> SplitSymbols(const std::string& raw) {
-    std::vector<std::string> symbols;
-    size_t begin = 0;
-    while (begin <= raw.size()) {
-        const size_t comma = raw.find(',', begin);
-        const std::string part = Trim(raw.substr(begin, comma == std::string::npos
-                                                            ? std::string::npos
-                                                            : comma - begin));
-        if (!part.empty()) symbols.push_back(part);
-        if (comma == std::string::npos) break;
-        begin = comma + 1;
-    }
-    return symbols;
-}
-
-/// 表头: 日期,成分券代码,成分券名称,权重,cls; 第 2 列为 6 位代码
-bool LoadConstituentSymbols(const std::string& path, std::vector<std::string>& symbols,
-                            std::string& err) {
-    std::ifstream ifs(path);
-    if (!ifs) {
-        err = "cannot open " + path;
-        return false;
-    }
-    std::string line;
-    std::getline(ifs, line);
-    while (std::getline(ifs, line)) {
-        const size_t c1 = line.find(',');
-        if (c1 == std::string::npos) continue;
-        const size_t c2 = line.find(',', c1 + 1);
-        if (c2 == std::string::npos) continue;
-        const std::string code = Trim(line.substr(c1 + 1, c2 - c1 - 1));
-        if (code.size() != 6 || !IsAllDigits(code)) continue;
-        symbols.push_back(code + ".SH");
-    }
-    if (symbols.empty()) {
-        err = "no constituent codes in " + path;
-        return false;
-    }
-    return true;
-}
-
 bool ParseDateParam(const std::string& raw, const char* name, std::string& out, std::string& err) {
     out.clear();
     if (raw.empty()) return true;
@@ -99,6 +44,56 @@ bool ParseDateParam(const std::string& raw, const char* name, std::string& out, 
     return true;
 }
 
+/// body 里的日期：Unix 秒（数字或数字串）或 YYYY-MM-DD
+bool ParseBodyDate(const nlohmann::json& body, const char* name, std::string& out,
+                   std::string& err) {
+    out.clear();
+    if (!body.contains(name)) return true;
+    const auto& value = body[name];
+    if (value.is_null()) return true;
+    if (value.is_number_integer() || value.is_number_unsigned()) {
+        return ParseDateParam(std::to_string(value.get<long long>()), name, out, err);
+    }
+    if (value.is_number_float()) {
+        const long long seconds = static_cast<long long>(value.get<double>());
+        return ParseDateParam(std::to_string(seconds), name, out, err);
+    }
+    if (value.is_string()) {
+        const std::string raw = trim(value.get<std::string>());
+        if (raw.empty()) return true;
+        try {
+            const long long unix_seconds = std::stoll(raw);
+            out = ToString(static_cast<time_t>(unix_seconds), "%Y-%m-%d");
+            return true;
+        } catch (const std::exception&) {
+            out = raw;
+            return true;
+        }
+    }
+    err = std::string("invalid ") + name + ", expected Unix seconds or YYYY-MM-DD";
+    return false;
+}
+
+/// body 里的 symbols：字符串数组或逗号分隔字符串
+bool CollectSymbols(const nlohmann::json& value, std::vector<std::string>& symbols) {
+    if (value.is_array()) {
+        for (const auto& item : value) {
+            if (!item.is_string()) return false;
+            for (const String& sym : split_list(item.get<std::string>())) {
+                symbols.push_back(sym);
+            }
+        }
+        return true;
+    }
+    if (value.is_string()) {
+        for (const String& sym : split_list(value.get<std::string>())) {
+            symbols.push_back(sym);
+        }
+        return true;
+    }
+    return false;
+}
+
 int IntervalStep(const std::string& interval) {
     if (interval.empty() || interval == "1d") return 1;
     if (interval == "1w") return 5;
@@ -106,14 +101,24 @@ int IntervalStep(const std::string& interval) {
     return 0;
 }
 
-/// 全量 2199 只的 load+QML+filter 约 58 秒，必须进程内缓存。
 /// 日线一天只更新一次，故 TTL 取 1 小时：覆盖盘中重复请求，新导入数据最多滞后 1 小时。
 constexpr std::chrono::hours kCacheTtl{1};
+constexpr std::chrono::hours kScheduledCacheTtl{48};
 
 struct CachedFactor {
     nlohmann::json _model;
     nlohmann::json _systemic;   ///< 未抽样的逐日序列，由各请求按 interval 抽样
     std::chrono::steady_clock::time_point _expires;
+};
+
+struct FactorResult {
+    nlohmann::json _model;
+    nlohmann::json _systemic;
+};
+
+enum class SystemicFailStage {
+    LoadPanel,
+    Estimate,
 };
 
 std::mutex g_cache_mutex;
@@ -140,11 +145,287 @@ std::string BuildCacheKey(const std::string& data_root, const std::vector<std::s
     return key;
 }
 
+long long NowUnixSeconds() {
+    using namespace std::chrono;
+    return duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
+}
+
+std::string PersistPath(const std::string& data_root) {
+    return data_root + "/risk/systemic_factor.json";
+}
+
+void PutCache(const std::string& key, std::shared_ptr<const CachedFactor> entry) {
+    std::lock_guard<std::mutex> lock(g_cache_mutex);
+    const auto now = std::chrono::steady_clock::now();
+    for (auto it = g_cache.begin(); it != g_cache.end();) {
+        if (now >= it->second->_expires) {
+            it = g_cache.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    g_cache[key] = std::move(entry);
+}
+
+void SavePersisted(const std::string& data_root, const std::string& cache_key,
+                   const CachedFactor& factor) {
+    const long long remaining = std::chrono::duration_cast<std::chrono::seconds>(
+        factor._expires - std::chrono::steady_clock::now()).count();
+    if (remaining <= 0) return;
+
+    nlohmann::json j;
+    j["cache_key"] = cache_key;
+    j["expires_at"] = NowUnixSeconds() + remaining;
+    j["model"] = factor._model;
+    j["systemic"] = factor._systemic;
+
+    const std::string path = PersistPath(data_root);
+    std::error_code ec;
+    const std::filesystem::path p(path);
+    if (p.has_parent_path()) {
+        std::filesystem::create_directories(p.parent_path(), ec);
+    }
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream ofs(tmp, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) {
+            WARN("[RiskFactor] 缓存写入失败: {}", path);
+            return;
+        }
+        const std::string data = j.dump();
+        ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
+        if (!ofs.good()) {
+            WARN("[RiskFactor] 缓存写入失败: {}", path);
+            return;
+        }
+    }
+    std::filesystem::remove(path, ec);
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) {
+        WARN("[RiskFactor] 缓存替换失败: {}", ec.message());
+        std::filesystem::remove(tmp, ec);
+    }
+}
+
+std::shared_ptr<const CachedFactor> LoadPersisted(const std::string& data_root,
+                                                  const std::string& cache_key) {
+    std::ifstream ifs(PersistPath(data_root));
+    if (!ifs.is_open()) return nullptr;
+    try {
+        nlohmann::json j;
+        ifs >> j;
+        if (!j.is_object()) return nullptr;
+        if (j.value("cache_key", std::string()) != cache_key) return nullptr;
+        const long long expires_at = j.value("expires_at", 0LL);
+        const long long now = NowUnixSeconds();
+        if (expires_at <= now) return nullptr;
+        if (!j.contains("model") || !j.contains("systemic")) return nullptr;
+        auto entry = std::make_shared<CachedFactor>();
+        entry->_model = j["model"];
+        entry->_systemic = j["systemic"];
+        entry->_expires = std::chrono::steady_clock::now() +
+                          std::chrono::seconds(expires_at - now);
+        return entry;
+    } catch (const std::exception& e) {
+        WARN("[RiskFactor] 缓存读取失败: {}", e.what());
+        return nullptr;
+    }
+}
+
+bool ComputeSystemic(const std::string& data_root, const std::vector<std::string>& symbols,
+                     const std::string& start_date, const std::string& end_date,
+                     FactorResult& out, SystemicFailStage* fail_stage, std::string* err) {
+    const std::string daily_dir = data_root + "/stock_hfq/daily";
+    SystemicPanel panel;
+    String panel_err;
+    if (!load_systemic_panel(daily_dir, symbols, start_date, end_date, kMaxStale, kMinStocks,
+                             panel, &panel_err)) {
+        if (fail_stage) *fail_stage = SystemicFailStage::LoadPanel;
+        if (err) *err = std::string(panel_err.c_str());
+        return false;
+    }
+
+    std::vector<double> qhat;
+    std::vector<double> trials;
+    qhat.reserve(panel._stats.size());
+    trials.reserve(panel._stats.size());
+    for (const SystemicDailyStat& stat : panel._stats) {
+        qhat.push_back((stat._tau_sys + 1.0) / 2.0);
+        const double m = static_cast<double>(stat._total);
+        trials.push_back(m * (m - 1.0) / 2.0);
+    }
+
+    ScoreDrivenParams model;
+    String estimate_err;
+    if (!estimate_score_driven(qhat, trials, model, &estimate_err)) {
+        if (fail_stage) *fail_stage = SystemicFailStage::Estimate;
+        if (err) *err = std::string(estimate_err.c_str());
+        return false;
+    }
+
+    const double eta1 = initial_eta(qhat, 42);
+    const std::vector<SystemicFactorPoint> points = filter_systemic_series(panel._stats, model, eta1);
+
+    double numer = 0.0;
+    double denom = 0.0;
+    for (size_t i = 0; i < points.size() && i < qhat.size(); ++i) {
+        const double q = points[i]._q;
+        numer += (qhat[i] - q) * (qhat[i] - q);
+        denom += q * (1.0 - q) / trials[i];
+    }
+    const double overdispersion = denom != 0.0 ? numer / denom : 0.0;
+
+    out._model = nlohmann::json::object();
+    out._model["omega"] = model._omega;
+    out._model["alpha"] = model._alpha;
+    out._model["beta"] = model._beta;
+    out._model["halflife_days"] = model.HalfLife();
+    out._model["overdispersion"] = overdispersion;
+    out._systemic = nlohmann::json::array();
+    for (const SystemicFactorPoint& point : points) {
+        nlohmann::json item;
+        item["date"] = ToString(point._date, "%Y-%m-%d");
+        item["rho"] = point._rho;
+        item["tau"] = point._tau;
+        item["eta"] = point._eta;
+        item["q"] = point._q;
+        item["breadth"] = point._breadth;
+        item["up"] = point._up;
+        item["down"] = point._down;
+        item["n_stocks"] = point._n_stocks;
+        out._systemic.push_back(std::move(item));
+    }
+    return true;
+}
+
 }  // namespace
 
+bool RiskFactorHandler::PrecomputeSystemic(const std::string& data_root,
+                                           const std::vector<std::string>& symbols,
+                                           const std::string& start_date,
+                                           const std::string& end_date,
+                                           std::string* err) {
+    const std::vector<std::string> normalized = normalizeSymbols(symbols);
+    auto fail = [&](const std::string& msg) {
+        if (err) *err = msg;
+        return false;
+    };
+    if (normalized.empty()) return fail("missing symbols");
+    if (normalized.size() < static_cast<size_t>(kMinStocks)) {
+        return fail("too few symbols: " + std::to_string(normalized.size()));
+    }
+    if (!std::filesystem::exists(data_root)) {
+        return fail("data directory not found: " + data_root);
+    }
+    const std::string daily_dir = data_root + "/stock_hfq/daily";
+    if (!std::filesystem::exists(daily_dir)) {
+        return fail("daily bars directory not found: " + daily_dir);
+    }
+
+    FactorResult result;
+    std::string compute_err;
+    if (!ComputeSystemic(data_root, normalized, start_date, end_date, result, nullptr,
+                         &compute_err)) {
+        return fail(compute_err);
+    }
+
+    auto entry = std::make_shared<CachedFactor>();
+    entry->_model = std::move(result._model);
+    entry->_systemic = std::move(result._systemic);
+    entry->_expires = std::chrono::steady_clock::now() + kScheduledCacheTtl;
+
+    const std::string cache_key = BuildCacheKey(data_root, normalized, start_date, end_date);
+    PutCache(cache_key, entry);
+    SavePersisted(data_root, cache_key, *entry);
+    return true;
+}
+
+bool RiskFactorHandler::parseQuery(const httplib::Request& req, FactorParams& params,
+                                   httplib::Response& res) const {
+    params._action = req.get_param_value("action");
+    if (params._action.empty()) params._action = "all";
+    params._interval = req.get_param_value("interval");
+    if (params._interval.empty()) params._interval = "1d";
+
+    std::string date_err;
+    if (!ParseDateParam(req.get_param_value("start"), "start", params._startDate, date_err) ||
+        !ParseDateParam(req.get_param_value("end"), "end", params._endDate, date_err)) {
+        SendError(res, 400, "invalid time range", date_err,
+                  "pass start/end as Unix seconds (empty means unbounded)",
+                  "GET /v0/risk/factor?action=systemic&start=1764547200&end=1767225600");
+        return false;
+    }
+
+    for (const String& sym : split_list(req.get_param_value("symbol"))) {
+        params._symbols.push_back(sym);
+    }
+    return true;
+}
+
+bool RiskFactorHandler::parseBody(const httplib::Request& req, FactorParams& params,
+                                  httplib::Response& res) const {
+    nlohmann::json body;
+    try {
+        body = nlohmann::json::parse(req.body);
+    } catch (const std::exception& e) {
+        SendError(res, 400, "invalid JSON body", e.what(),
+                  "body must be a JSON object, e.g. "
+                  "{\"action\":\"systemic\",\"symbols\":[\"600000.SH\"]}",
+                  "POST /v0/risk/factor");
+        return false;
+    }
+    if (!body.is_object()) {
+        SendError(res, 400, "invalid JSON body", "body must be a JSON object",
+                  "post {\"action\":\"systemic\",\"symbols\":[\"600000.SH\"]}",
+                  "POST /v0/risk/factor");
+        return false;
+    }
+
+    params._action = body.value("action", std::string("all"));
+    params._interval = body.value("interval", std::string("1d"));
+
+    std::string date_err;
+    if (!ParseBodyDate(body, "start", params._startDate, date_err) ||
+        !ParseBodyDate(body, "end", params._endDate, date_err)) {
+        SendError(res, 400, "invalid time range", date_err,
+                  "pass start/end as Unix seconds or YYYY-MM-DD",
+                  "POST /v0/risk/factor {\"start\":1764547200,\"end\":1767225600}");
+        return false;
+    }
+
+    const char* keys[] = {"symbols", "symbol"};
+    for (const char* key : keys) {
+        if (!body.contains(key) || body[key].is_null()) continue;
+        if (!CollectSymbols(body[key], params._symbols)) {
+            SendError(res, 400, "invalid " + std::string(key),
+                      "must be an array of strings or a comma separated string",
+                      "pass [\"600000.SH\",\"600036.SH\"]",
+                      "POST /v0/risk/factor");
+            return false;
+        }
+        break;
+    }
+    return true;
+}
+
 void RiskFactorHandler::get(const httplib::Request& req, httplib::Response& res) {
-    std::string action = req.get_param_value("action");
-    if (action.empty()) action = "all";
+    FactorParams params;
+    if (!parseQuery(req, params, res)) return;
+    compute(params, res);
+}
+
+void RiskFactorHandler::post(const httplib::Request& req, httplib::Response& res) {
+    FactorParams params;
+    if (trim(req.body).empty()) {
+        if (!parseQuery(req, params, res)) return;
+    } else if (!parseBody(req, params, res)) {
+        return;
+    }
+    compute(params, res);
+}
+
+void RiskFactorHandler::compute(const FactorParams& params, httplib::Response& res) const {
+    const std::string action = params._action;
     if (action != "all" && action != "systemic" && action != "liquidity") {
         SendError(res, 400, "invalid action '" + action + "'",
                   "action must be one of all|systemic|liquidity",
@@ -153,10 +434,9 @@ void RiskFactorHandler::get(const httplib::Request& req, httplib::Response& res)
         return;
     }
 
-    const std::string interval = req.get_param_value("interval");
-    const int step = IntervalStep(interval);
+    const int step = IntervalStep(params._interval);
     if (step == 0) {
-        SendError(res, 400, "invalid interval '" + interval + "'",
+        SendError(res, 400, "invalid interval '" + params._interval + "'",
                   "interval must be one of 1d|1w|1m",
                   "pass interval=1d, interval=1w or interval=1m (default 1d)",
                   "GET /v0/risk/factor?action=systemic&interval=1w");
@@ -169,6 +449,25 @@ void RiskFactorHandler::get(const httplib::Request& req, httplib::Response& res)
         body["liquidity"] = nlohmann::json::array();
         res.status = 200;
         res.set_content(body.dump(), "application/json");
+        return;
+    }
+
+    const std::vector<std::string> symbols = normalizeSymbols(params._symbols);
+    if (symbols.empty()) {
+        SendError(res, 400, "missing symbols",
+                  "计算 universe 必须由调用方指定，服务端不再自动读成分股文件",
+                  "先 GET /v0/index?action=constituents 取名单，再把标的传进来："
+                  "GET 用 symbol=600000.SH,600036.SH，POST 用 body 的 symbols 数组",
+                  "POST /v0/risk/factor {\"action\":\"systemic\",\"symbols\":[\"600000.SH\"]}");
+        return;
+    }
+    if (symbols.size() < static_cast<size_t>(kMinStocks)) {
+        SendError(res, 400, "too few symbols",
+                  "只有 " + std::to_string(symbols.size()) + " 只标的，"
+                  "每日有效标的数不足 min_stocks=" + std::to_string(kMinStocks) +
+                  "，每个交易日都会被剔除",
+                  "补足标的数量，或确认这些标的在 data/stock_hfq/daily 下都有日线",
+                  "GET /v0/index?action=constituents");
         return;
     }
 
@@ -189,28 +488,8 @@ void RiskFactorHandler::get(const httplib::Request& req, httplib::Response& res)
         return;
     }
 
-    std::string start_date;
-    std::string end_date;
-    std::string date_err;
-    if (!ParseDateParam(req.get_param_value("start"), "start", start_date, date_err) ||
-        !ParseDateParam(req.get_param_value("end"), "end", end_date, date_err)) {
-        SendError(res, 400, "invalid time range", date_err,
-                  "pass start/end as Unix seconds (empty means unbounded)",
-                  "GET /v0/risk/factor?action=systemic&start=1764547200&end=1767225600");
-        return;
-    }
-
-    std::vector<std::string> symbols = SplitSymbols(req.get_param_value("symbol"));
-    if (symbols.empty()) {
-        std::string symbol_err;
-        if (!LoadConstituentSymbols(data_root + "/index_constituents/sse_000001.csv", symbols,
-                                    symbol_err)) {
-            SendError(res, 503, "failed to load constituent symbols", symbol_err,
-                      "download sse_000001.csv into data/index_constituents/ or pass symbol=",
-                      "GET /v0/risk/factor?action=systemic&symbol=600000.SH,600036.SH");
-            return;
-        }
-    }
+    const std::string start_date = params._startDate;
+    const std::string end_date = params._endDate;
 
     const std::string cache_key = BuildCacheKey(data_root, symbols, start_date, end_date);
     std::shared_ptr<const CachedFactor> cached;
@@ -241,81 +520,35 @@ void RiskFactorHandler::get(const httplib::Request& req, httplib::Response& res)
         return;
     }
 
-    SystemicPanel panel;
-    String err;
-    if (!load_systemic_panel(daily_dir, symbols, start_date, end_date, kMaxStale, kMinStocks, panel,
-                             &err)) {
-        SendError(res, 500, "load_systemic_panel failed", err,
-                  "ensure each symbol has data/stock_hfq/daily/{symbol}.csv with header "
-                  "datetime,open,close,high,low,volume,turnover",
-                  "GET /v0/risk/factor?action=systemic&symbol=600000.SH");
+    cached = LoadPersisted(data_root, cache_key);
+    if (cached) {
+        PutCache(cache_key, cached);
+        fill_response(*cached);
         return;
     }
 
-    std::vector<double> qhat;
-    std::vector<double> trials;
-    qhat.reserve(panel._stats.size());
-    trials.reserve(panel._stats.size());
-    for (const SystemicDailyStat& stat : panel._stats) {
-        qhat.push_back((stat._tau_sys + 1.0) / 2.0);
-        const double m = static_cast<double>(stat._total);
-        trials.push_back(m * (m - 1.0) / 2.0);
-    }
-
-    ScoreDrivenParams params;
-    if (!estimate_score_driven(qhat, trials, params, &err)) {
-        SendError(res, 500, "estimate_score_driven failed", err,
-                  "check that the panel covers enough trading days with at least min_stocks names",
-                  "GET /v0/risk/factor?action=systemic&symbol=600000.SH&start=1704067200");
+    FactorResult result;
+    SystemicFailStage fail_stage = SystemicFailStage::LoadPanel;
+    std::string compute_err;
+    if (!ComputeSystemic(data_root, symbols, start_date, end_date, result, &fail_stage,
+                         &compute_err)) {
+        if (fail_stage == SystemicFailStage::LoadPanel) {
+            SendError(res, 500, "load_systemic_panel failed", compute_err,
+                      "ensure each symbol has data/stock_hfq/daily/{symbol}.csv with header "
+                      "datetime,open,close,high,low,volume,turnover",
+                      "GET /v0/risk/factor?action=systemic&symbol=600000.SH");
+        } else {
+            SendError(res, 500, "estimate_score_driven failed", compute_err,
+                      "check that the panel covers enough trading days with at least min_stocks names",
+                      "GET /v0/risk/factor?action=systemic&symbol=600000.SH&start=1704067200");
+        }
         return;
     }
-
-    const double eta1 = initial_eta(qhat, 42);
-    const std::vector<SystemicFactorPoint> points = filter_systemic_series(panel._stats, params, eta1);
-
-    double numer = 0.0;
-    double denom = 0.0;
-    for (size_t i = 0; i < points.size() && i < qhat.size(); ++i) {
-        const double q = points[i]._q;
-        numer += (qhat[i] - q) * (qhat[i] - q);
-        denom += q * (1.0 - q) / trials[i];
-    }
-    const double overdispersion = denom != 0.0 ? numer / denom : 0.0;
 
     const auto entry = std::make_shared<CachedFactor>();
-    entry->_model["omega"] = params._omega;
-    entry->_model["alpha"] = params._alpha;
-    entry->_model["beta"] = params._beta;
-    entry->_model["halflife_days"] = params.HalfLife();
-    entry->_model["overdispersion"] = overdispersion;
-    entry->_systemic = nlohmann::json::array();
-    for (const SystemicFactorPoint& point : points) {
-        nlohmann::json item;
-        item["date"] = ToString(point._date, "%Y-%m-%d");
-        item["rho"] = point._rho;
-        item["tau"] = point._tau;
-        item["eta"] = point._eta;
-        item["q"] = point._q;
-        item["breadth"] = point._breadth;
-        item["up"] = point._up;
-        item["down"] = point._down;
-        item["n_stocks"] = point._n_stocks;
-        entry->_systemic.push_back(std::move(item));
-    }
+    entry->_model = std::move(result._model);
+    entry->_systemic = std::move(result._systemic);
     entry->_expires = std::chrono::steady_clock::now() + kCacheTtl;
-
-    {
-        std::lock_guard<std::mutex> lock(g_cache_mutex);
-        const auto now = std::chrono::steady_clock::now();
-        for (auto it = g_cache.begin(); it != g_cache.end();) {
-            if (now >= it->second->_expires) {
-                it = g_cache.erase(it);
-            } else {
-                ++it;
-            }
-        }
-        g_cache[cache_key] = entry;
-    }
-
+    PutCache(cache_key, entry);
     fill_response(*entry);
 }

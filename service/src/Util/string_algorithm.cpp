@@ -31,25 +31,25 @@ std::string to_upper(const std::string& str) {
 std::string trim(const std::string& s) {
   auto start = s.begin();
   auto end = s.end();
-  while (
+  while (start != end &&
 #ifdef WIN32
-    _istspace(*start)
+         _istspace(static_cast<unsigned char>(*start))
 #else
-    std::isspace(*start)
+         std::isspace(static_cast<unsigned char>(*start))
 #endif
-    && start != end) {
+  ) {
     start++;
   }
-  do {
-    end--;
-  } while (
+  while (end != start &&
 #ifdef WIN32
-    _istspace(*start)
+         _istspace(static_cast<unsigned char>(*(end - 1)))
 #else
-    std::isspace(*end)
+         std::isspace(static_cast<unsigned char>(*(end - 1)))
 #endif
-    && start > end);
-  return std::string(start, end + 1);
+  ) {
+    end--;
+  }
+  return std::string(start, end);
 }
 
 Vector<String> split_list(const String& str, char delim) {

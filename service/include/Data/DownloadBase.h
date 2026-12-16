@@ -130,7 +130,9 @@ protected:
     int _rowsImported = 0;
 
     // ── 脚本 ──
+    // 脚本与 CSV 两组通用能力：跑 tools/ 下的脚本并解析产物、读表头定位列。
 
+public:
     /// 跑 tools/ 下的一个 python 脚本。
     /// 脚本的工作目录固定是 tools 目录（与既有实现一致：cd ../tools && ...）。
     /// @param interpreter python 解释器（由 PythonEnv 按配置解析）
@@ -172,6 +174,7 @@ protected:
     /// 三条数据链路可能并发跑，共用一个队列，所以不能让一条链路把别人的问题拿走。
     static Vector<DataIssue> TakeMyIssues(DataType type);
 
+protected:
     String _dst;                 ///< 下载根目录
     Vector<DataIssue> _issues;   ///< 本次体检结果
     ItemCallback _itemCb;        ///< 单项进度回调
