@@ -1114,9 +1114,11 @@ class TestTargetPositionSemantics:
         if cooldown_bars is None:
             builder.connect("3", "4")
         else:
+            # 风控保护节点：固定百分比止损 + 平仓后冷却
+            # cooldown_bars 根 bar 内不允许该标的重新开仓
             builder.protection(
                 "5",
-                stop_loss={"enabled": True, "percent": 0.01},
+                stop_loss={"enabled": True, "percent": 0.005},
                 cooldown_bars=cooldown_bars)
             builder.connect("3", "5")
             builder.connect("5", "4")
