@@ -22,6 +22,7 @@
 """
 import argparse
 import os
+import socket
 import sys
 import time
 from datetime import datetime, timedelta
@@ -34,6 +35,16 @@ except ImportError:
     print("错误: 请先安装 baostock 和 pandas:")
     print("  pip install baostock pandas")
     sys.exit(1)
+
+
+# baostock 的 socket 默认无超时，服务端漏回完整报文时 recv 会永久阻塞。
+# 超时后抛 socket.timeout，脚本以非零码退出，由调用方按下载失败处理。
+socket.setdefaulttimeout(int(os.environ.get("BAOSTOCK_TIMEOUT", "45")))
+
+# 输出被服务端捕获时（管道）只用 ASCII：服务端把 stdout 按字节截断写日志，
+# 截在多字节字符中间会产出非法 UTF-8。终端里直接跑时保留原编码。
+if sys.platform == "win32" and not sys.stdout.isatty():
+    sys.stdout.reconfigure(encoding="ascii", errors="replace")
 
 
 # ============================================================
