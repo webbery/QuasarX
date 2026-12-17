@@ -408,6 +408,7 @@ std::vector<SystemicFactorPoint> filter_systemic_series(const std::vector<System
         p._date = stat._date;
         p._q = q;
         p._tau = 2.0 * q - 1.0;
+        p._tau_raw = stat._tau_sys;
         p._rho = std::sin(std::numbers::pi / 2.0 * p._tau);
         p._eta = filter.Eta();
         p._breadth = std::fabs(stat._breadth);

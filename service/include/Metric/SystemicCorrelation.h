@@ -45,6 +45,7 @@ struct SystemicFactorPoint {
     time_t _date = 0;
     double _rho = 0.0;       ///< ρ(τ•) 相关尺度
     double _tau = 0.0;       ///< τ• 系统一致性 (过滤后)
+    double _tau_raw = 0.0;   ///< τ̂• 原始截面一致性 (M·B²-1)/(M-1), 未滤波
     double _eta = 0.0;       ///< η_t 状态量 (一致概率的 log-odds)
     double _q = 0.0;         ///< q_t = σ(η_t)
     double _breadth = 0.0;   ///< 当日广度 |B|

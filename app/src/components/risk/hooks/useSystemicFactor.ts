@@ -95,6 +95,7 @@ export function useSystemicFactor() {
           date: r.date,
           rho: Number(r.rho),
           tau: Number(r.tau),
+          tau_raw: Number(r.tau_raw),
           eta: Number(r.eta),
           q: Number(r.q),
           breadth: Number(r.breadth),

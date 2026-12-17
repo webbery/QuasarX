@@ -9,6 +9,8 @@
   910019~910036 奇号 +1%、偶号 -1%。因此每日涨跌家数完全可预测：
   前 45 天 U=27/D=9，后 45 天 U=9/D=27（M=36），B=(U-D)/M=±0.5。
 - 所有请求都显式携带 36 个 symbol。
+- tau 是 score-driven 滤波后的值，tau_raw 是未滤波的原始截面一致性 (M·B²-1)/(M-1)；
+  计数口径的复核用 tau_raw，滤波值的内部自洽用 tau。
 
 服务不可用（ConnectionError）或端点 404 / 501 时，相关用例整组 skip。
 """
@@ -50,7 +52,7 @@ FLIP_DAY = 45            # 0-based：第 46 个交易日切换 regime
 START_DATE = date(2024, 1, 2)
 SYMBOLS = [f"9100{no:02d}.SH" for no in range(1, N_STOCKS + 1)]
 
-_ROW_FIELDS = ("date", "rho", "tau", "eta", "q", "breadth", "up", "down", "n_stocks")
+_ROW_FIELDS = ("date", "rho", "tau", "tau_raw", "eta", "q", "breadth", "up", "down", "n_stocks")
 _MODEL_FIELDS = ("omega", "alpha", "beta", "halflife_days", "overdispersion")
 
 
@@ -65,6 +67,15 @@ def assert_close(actual, expected, rel_tol=1e-6, abs_tol=1e-9, label=""):
         assert abs(actual - expected) <= abs_tol, f"{label}: |{actual}-{expected}| > {abs_tol}"
     else:
         assert abs(actual - expected) / abs(expected) <= rel_tol, f"{label}: 相对误差超限"
+
+
+def _sigmoid(x: float) -> float:
+    """服务端 systemic_sigmoid 的同款实现：σ(eta)。"""
+    if x >= 0.0:
+        e = math.exp(-x)
+        return 1.0 / (1.0 + e)
+    e = math.exp(x)
+    return e / (1.0 + e)
 
 
 def _ok_json(resp: requests.Response, label: str):
@@ -354,7 +365,7 @@ def test_systemic_structure(risk_api):
             assert key in row, f"systemic[{idx}] 缺少 {key}，实际字段: {sorted(row)}"
         assert isinstance(row["date"], str) and len(row["date"]) >= 10, \
             f"systemic[{idx}].date 应为 YYYY-MM-DD 字符串, 实际 {row['date']!r}"
-        for key in ("rho", "tau", "eta", "q", "breadth"):
+        for key in ("rho", "tau", "tau_raw", "eta", "q", "breadth"):
             assert _is_number(row[key]), \
                 f"systemic[{idx}].{key} 应为数值, 实际 {row[key]!r}"
         for key in ("up", "down", "n_stocks"):
@@ -370,8 +381,12 @@ def test_systemic_structure(risk_api):
         assert isinstance(body["liquidity"], list), "action=systemic 时 liquidity 应为数组"
 
 
-def test_daily_up_down_and_tau_match_python(risk_api, synthetic_universe):
-    """逐日 up/down/tau 与 Python 从 CSV 收盘价独立算出的结果一致。"""
+def test_daily_up_down_and_tau_raw_match_python(risk_api, synthetic_universe):
+    """逐日 up/down 与 tau_raw 与 Python 从 CSV 收盘价独立算出的结果一致。
+
+    tau_raw 是未滤波的截面一致性 τ̂• = (M·B²-1)/(M-1)，直接由涨跌家数推出；
+    tau 是 score-driven 滤波后的值，与原始口径之间只差参数估计误差。
+    """
     _, rows = _systemic_payload(risk_api)
     by_date, matched = _matched_dates(synthetic_universe, rows)
     expected = synthetic_universe["expected"]
@@ -383,14 +398,14 @@ def test_daily_up_down_and_tau_match_python(risk_api, synthetic_universe):
             f"{d}: API up/down=({row['up']},{row['down']})，"
             f"Python 从收盘价算出 ({exp['up']},{exp['down']})"
         )
-        assert_close(float(row["tau"]), exp["tau"],
-                     rel_tol=1e-9, abs_tol=1e-12, label=f"{d} tau")
+        assert_close(float(row["tau_raw"]), exp["tau"],
+                     rel_tol=1e-12, abs_tol=1e-12, label=f"{d} tau_raw")
 
 
 def test_proposition_1_identity(risk_api, synthetic_universe):
     """τ̂• == (M·τ̂⋆²-1)/(M-1)，τ̂⋆=sign(R)·B ⇒ 平方后即 (M·B²-1)/(M-1)。
 
-    只用 API 返回的 up/down 重算右端，与 API 的 tau 对比，误差应为 0（容差 1e-12）。
+    只用 API 返回的 up/down 重算右端，与 tau_raw 对比，误差应为 0（容差 1e-12）。
     """
     _, rows = _systemic_payload(risk_api)
     by_date, matched = _matched_dates(synthetic_universe, rows)
@@ -401,15 +416,33 @@ def test_proposition_1_identity(risk_api, synthetic_universe):
         assert m > 1, f"{d}: M={m}，无法定义成对一致性"
         b = (int(row["up"]) - int(row["down"])) / m   # 有符号广度
         expected_tau = (m * b * b - 1.0) / (m - 1.0)
-        diff = abs(float(row["tau"]) - expected_tau)
+        diff = abs(float(row["tau_raw"]) - expected_tau)
         assert diff <= 1e-12, (
-            f"{d}: tau={row['tau']!r} vs (M*B^2-1)/(M-1)={expected_tau!r}, "
+            f"{d}: tau_raw={row['tau_raw']!r} vs (M*B^2-1)/(M-1)={expected_tau!r}, "
             f"偏差 {diff:.3e} > 1e-12"
         )
 
 
+def test_filtered_values_are_consistent(risk_api):
+    """滤波后的 tau/q/rho/eta 内部自洽：q=σ(η)、tau=2q-1、rho=sin(π/2·τ)。"""
+    _, rows = _systemic_payload(risk_api)
+    for idx, row in enumerate(rows):
+        label = f"systemic[{idx}] {row['date']}"
+        eta = float(row["eta"])
+        q = float(row["q"])
+        tau = float(row["tau"])
+        rho = float(row["rho"])
+
+        assert_close(q, _sigmoid(eta), rel_tol=1e-12, abs_tol=1e-15,
+                     label=f"{label} q vs σ(eta)")
+        assert_close(tau, 2.0 * q - 1.0, rel_tol=1e-12, abs_tol=1e-15,
+                     label=f"{label} tau vs 2q-1")
+        assert_close(rho, math.sin(math.pi / 2.0 * tau), rel_tol=1e-12, abs_tol=1e-15,
+                     label=f"{label} rho vs sin(pi/2*tau)")
+
+
 def test_field_ranges_and_breadth(risk_api):
-    """rho∈[0,1]、tau∈[-1,1]、breadth == |up-down|/(up+down)（逐行）。"""
+    """rho∈[0,1]、tau/tau_raw∈[-1,1]、breadth == |up-down|/(up+down)（逐行）。"""
     _, rows = _systemic_payload(risk_api)
     for idx, row in enumerate(rows):
         label = f"systemic[{idx}] {row['date']}"
@@ -417,6 +450,8 @@ def test_field_ranges_and_breadth(risk_api):
             f"{label}: rho={row['rho']} 不在 [0,1]"
         assert -1.0 - 1e-12 <= float(row["tau"]) <= 1.0 + 1e-12, \
             f"{label}: tau={row['tau']} 不在 [-1,1]"
+        assert -1.0 - 1e-12 <= float(row["tau_raw"]) <= 1.0 + 1e-12, \
+            f"{label}: tau_raw={row['tau_raw']} 不在 [-1,1]"
 
         up, down = int(row["up"]), int(row["down"])
         total = up + down
@@ -554,6 +589,7 @@ def test_post_systemic_matches_get(auth_token, synthetic_universe):
         assert post_row["up"] == get_row["up"]
         assert post_row["down"] == get_row["down"]
         assert_close(float(post_row["rho"]), float(get_row["rho"]), label=post_row["date"])
+        assert_close(float(post_row["tau_raw"]), float(get_row["tau_raw"]), label=post_row["date"])
 
 
 def test_post_dedup_symbols(auth_token, synthetic_universe):

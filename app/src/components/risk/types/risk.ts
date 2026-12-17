@@ -11,6 +11,7 @@ export interface SystemicPoint {
   date: string
   rho: number         // ρ(τ•)：系统性相关（相关尺度），0~1，越大越同步、越危险
   tau: number         // τ•：过滤后的符号一致性
+  tau_raw: number     // τ̂•：未滤波的原始截面一致性 (M·B²-1)/(M-1)
   eta: number         // 一致概率的 log-odds
   q: number           // 一致概率
   breadth: number     // 当日广度 |B|

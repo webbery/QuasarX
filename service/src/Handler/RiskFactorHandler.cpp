@@ -287,6 +287,7 @@ bool ComputeSystemic(const std::string& data_root, const std::vector<std::string
         item["date"] = ToString(point._date, "%Y-%m-%d");
         item["rho"] = point._rho;
         item["tau"] = point._tau;
+        item["tau_raw"] = point._tau_raw;
         item["eta"] = point._eta;
         item["q"] = point._q;
         item["breadth"] = point._breadth;
