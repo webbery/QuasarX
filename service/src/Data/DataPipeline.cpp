@@ -55,11 +55,15 @@ String RefreshState::LastDone(const String& key) const {
     return it == _states.end() ? String() : it->second;
 }
 
-void RefreshState::MarkDone(const String& key, const String& targetDay) {
+void RefreshState::MarkDone(const String& key, const String& targetDay, bool ok) {
     std::lock_guard<std::mutex> lock(_mtx);
     _states[key] = targetDay;
     save();
-    INFO("[RefreshState] {} 已刷新到 {}", key, targetDay);
+    if (ok) {
+        INFO("[RefreshState] {} 已刷新到 {}", key, targetDay);
+    } else {
+        WARN("[RefreshState] {} 刷新失败，本交易日不再重试: {}", key, targetDay);
+    }
 }
 
 bool RefreshState::NeedRefresh(const String& key, const String& targetDay) const {

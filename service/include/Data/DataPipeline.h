@@ -22,8 +22,8 @@ public:
     /// 某条链路最后刷新的目标交易日（没有记录则空串）
     String LastDone(const String& key) const;
 
-    /// 标记某条链路已刷到某个目标交易日
-    void MarkDone(const String& key, const String& targetDay);
+    /// 标记某条链路已刷到某个目标交易日；ok=false 表示本轮尝试过但失败
+    void MarkDone(const String& key, const String& targetDay, bool ok = true);
 
     /// 某条链路是否还需要刷新（目标交易日 != 已刷新的）
     bool NeedRefresh(const String& key, const String& targetDay) const;

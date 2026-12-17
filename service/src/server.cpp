@@ -2263,6 +2263,7 @@ void Server::RunSystemicFactorRefresh(const String& targetDay) {
     if (symbols.empty()) {
         String msg = "上证指数成份股名单为空，无法计算系统性相关 ρ";
         WARN("[SystemicFactor] {}", msg);
+        _refreshState->MarkDone("systemic", targetDay, false);
         SendSSE(sse.get(), "schedule_error", {
             {"task", "systemic_factor"},
             {"message", msg},
@@ -2277,6 +2278,7 @@ void Server::RunSystemicFactorRefresh(const String& targetDay) {
     if (!ok) {
         String msg = fmt::format("系统性相关 ρ 计算失败: {}", err);
         WARN("[SystemicFactor] {}", msg);
+        _refreshState->MarkDone("systemic", targetDay, false);
         SendSSE(sse.get(), "schedule_error", {
             {"task", "systemic_factor"},
             {"message", msg},
