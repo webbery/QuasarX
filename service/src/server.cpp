@@ -247,13 +247,6 @@ _svr.Delete(API_VERSION api_name, [this](const httplib::Request & req, httplib::
 #define API_HMM             "/hmm"
 #define API_STABILITY       "/analysis/stability"
 
-void trim(std::string& input) {
-  if (input.empty()) return ;
-
-  input.erase(0, input.find_first_not_of(" "));
-  input.erase(input.find_last_not_of(" ") + 1);
-}
-
 std::multimap<std::string, ContractInfo> Server::_markets;
 std::map<time_t, float> Server::_inter_rates;
 bool Server::_exit = false;
