@@ -200,6 +200,7 @@ bool FundamentalData::checkCsv(symbol_t symbol, DataCategory category,
     Set<String> seenDates;
     int rows = 0;
     int badPub = 0;
+    int latePub = 0;
     int badQuarter = 0;
     int future = 0;
     int dup = 0;
@@ -234,12 +235,11 @@ bool FundamentalData::checkCsv(symbol_t symbol, DataCategory category,
                 firstBad = fmt::format("公告日非法 pub={} stat={}", pub, stat);
             }
         } else {
+            // 公告日晚于法定披露期限算迟报（小盘股常见），只计数不判不合格：
+            // 数据按公告日对齐，迟报只会更晚可见，不会造成前视。
             String deadline = quarterDeadline(stat);
             if (!deadline.empty() && pub > deadline) {
-                badPub++;
-                if (firstBad.empty()) {
-                    firstBad = fmt::format("公告日超出披露期限 pub={} 期限={}", pub, deadline);
-                }
+                latePub++;
             }
         }
         if (stat > latestStat) latestStat = stat;
@@ -260,6 +260,10 @@ bool FundamentalData::checkCsv(symbol_t symbol, DataCategory category,
              cat, get_symbol(symbol), dup, badPub, badQuarter, future, firstBad);
         AddIssue(category, symbol, latestStat, DataReason::Invalid);
         ok = false;
+    }
+    if (latePub > 0) {
+        INFO("[Fundamental] {} {} 迟报 {} 行（公告日晚于披露期限，不判不合格）",
+             cat, get_symbol(symbol), latePub);
     }
     return ok;
 }

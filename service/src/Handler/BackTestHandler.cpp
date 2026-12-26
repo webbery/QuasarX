@@ -684,7 +684,9 @@ void BackTestHandler::post(const httplib::Request& req, httplib::Response& res) 
             nlohmann::json dailyReturnsArray = nlohmann::json::array();
             nlohmann::json dailyDatesArray = nlohmann::json::array();
 
-            for (size_t i = 0; i < dailyReturnsData.returns.size(); ++i) {
+            // dates[i] 与 returns[i] 必须是同一根 bar，取两者较小长度保证一一对应
+            const size_t count = std::min(dailyReturnsData.returns.size(), dailyReturnsData.dates.size());
+            for (size_t i = 0; i < count; ++i) {
                 dailyReturnsArray.emplace_back(dailyReturnsData.returns[i]);
                 dailyDatesArray.emplace_back(dailyReturnsData.dates[i]);
             }

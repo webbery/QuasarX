@@ -312,6 +312,10 @@ NodeProcessResult ProtectionNode::Process(const String& strategy, DataContext& c
     // 回测模式 或 决策 bar：检查止损
     RiskTriggerType triggered = RiskTriggerType::None;
     Set<symbol_t> triggered_symbols;
+    // 每个标的各自的触发类型 —— 同一根 bar 上不同标的可能命中不同 Guard
+    // （A 触发 stop_loss、B 触发 trailing_stop）。只留一个 bar 级变量会把
+    // 后者的类型也写成前者的，protection_events 的标签就全错了。
+    Map<symbol_t, RiskTriggerType> triggered_types;
 
     for (auto& [symbol, info] : _entry_info) {
         if (info._avg_price <= 0) continue;
@@ -324,6 +328,7 @@ NodeProcessResult ProtectionNode::Process(const String& strategy, DataContext& c
                 triggered = hit;
             }
             triggered_symbols.insert(symbol);
+            triggered_types[symbol] = hit;
         }
 
         // 更新状态
@@ -338,7 +343,10 @@ NodeProcessResult ProtectionNode::Process(const String& strategy, DataContext& c
         // 只写 type/action 的话 ExecuteNode 永远不会走紧急平仓分支。
         rc->_trigger_symbols = triggered_symbols;
         for (symbol_t sym : triggered_symbols) {
-            handleTrigger(sym, triggered, strategy, context, _entry_info[sym]);
+            const auto typeIt = triggered_types.find(sym);
+            const RiskTriggerType type = (typeIt != triggered_types.end())
+                ? typeIt->second : triggered;
+            handleTrigger(sym, type, strategy, context, _entry_info[sym]);
             // 登记冷却：冷却期内 PortfolioNode 不允许该标的重新开仓
             if (_cooldownBars > 0) {
                 context.SetRiskCooldown(sym, _cooldownBars);
@@ -361,6 +369,8 @@ void ProtectionNode::postExecuteCheck(const String& strategy, DataContext& conte
     // 检查所有持仓
     RiskTriggerType triggered = RiskTriggerType::None;
     Set<symbol_t> triggered_symbols;
+    // 同 Process：事件类型必须按标的分别记，不能共用 bar 级的 triggered
+    Map<symbol_t, RiskTriggerType> triggered_types;
 
     for (auto& [symbol, info] : _entry_info) {
         if (info._avg_price <= 0) continue;
@@ -373,6 +383,7 @@ void ProtectionNode::postExecuteCheck(const String& strategy, DataContext& conte
                 triggered = hit;
             }
             triggered_symbols.insert(symbol);
+            triggered_types[symbol] = hit;
         }
     }
 
@@ -385,7 +396,10 @@ void ProtectionNode::postExecuteCheck(const String& strategy, DataContext& conte
         rc->_trigger_symbols = triggered_symbols;
 
         for (symbol_t sym : triggered_symbols) {
-            handleTrigger(sym, triggered, strategy, context, _entry_info[sym]);
+            const auto typeIt = triggered_types.find(sym);
+            const RiskTriggerType type = (typeIt != triggered_types.end())
+                ? typeIt->second : triggered;
+            handleTrigger(sym, type, strategy, context, _entry_info[sym]);
         }
 
         INFO("[ProtectionNode] postExecuteCheck triggered {} symbols", triggered_symbols.size());

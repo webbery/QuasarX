@@ -835,16 +835,24 @@ void FlowSubsystem::ComputeBacktestMetrics(
 
     if (btContext && btContext->dailySnapshotCount() > 0) {
         auto datesCopy = btContext->getDates();
-        // 日期与上面的 portfolio_values 用同一个窗口切点（含基准点）
+        // 日期与 portfolio_values 用同一个窗口切点：windowed[j] ↔ datesCopy[dateBegin + j]
+        // daily_returns[i] = windowed[i+1] / windowed[i] - 1，收益归属于 windowed[i+1] 那一根 bar，
+        // 故日期从 windowed[1] 对应的下标（dateBegin + 1）开始取，长度与收益数严格相等。
         size_t dateBegin = windowBegin > 0 ? windowBegin - 1 : 0;
+        const size_t dateStart = dateBegin + 1;
         Vector<time_t> windowedDates;
-        if (dateBegin < datesCopy.size()) {
-            windowedDates.reserve(datesCopy.size() - dateBegin);
-            for (size_t i = dateBegin; i < datesCopy.size(); ++i) {
-                windowedDates.push_back(datesCopy[i]);
+        if (dateStart < datesCopy.size()) {
+            const size_t avail = std::min(daily_returns.size(), datesCopy.size() - dateStart);
+            windowedDates.reserve(avail);
+            for (size_t i = 0; i < avail; ++i) {
+                windowedDates.push_back(datesCopy[dateStart + i]);
             }
         }
-        btContext->setDailyReturns(std::move(windowedDates), Vector<double>(daily_returns.begin(), daily_returns.end()));
+        // 日期与收益一一对应：长度取两者较小值，避免长度漂移
+        const size_t alignedCount = std::min(daily_returns.size(), windowedDates.size());
+        windowedDates.resize(alignedCount);
+        Vector<double> alignedReturns(daily_returns.begin(), daily_returns.begin() + alignedCount);
+        btContext->setDailyReturns(std::move(windowedDates), std::move(alignedReturns));
     }
 
     int count = static_cast<int>(daily_returns.size());

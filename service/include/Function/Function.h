@@ -174,10 +174,18 @@ public:
  *
  * 用法: FunctionNode(method=Median, range=20d)
  *
- * 输出: 窗口内排序后的中位数；偶数窗口时取平均两个中位值
+ * 输出: 窗口内有效值排序后的中位数；有效值个数为偶数时取平均两个中位值
  * 数据不足时: NaN
  *
- * 实现: 滑动窗口 + nth_element 选 kth 元素，O(N) per push
+ * 语义（pandas rolling(skipna=True) 风格，固定跳过 NaN，不提供配置开关）:
+ *   - 窗口按 bar 推进：窗口长度 = 最近 N 根 bar，NaN 的 bar 也占一格。
+ *   - 窗口内的 NaN / ±inf 不参与统计：既不进入排序、也不参与取值。
+ *   - 窗口内至少 1 个有效值时，输出这些有效值的中位数
+ *     （有效值个数为奇数取正中；偶数取中间两个的平均）。
+ *   - 窗口内一个有效值都没有时: NaN。
+ *   - 窗口还没填满（bar 数 < window）时: NaN。
+ *
+ * 实现: 滑动窗口 + 先滤出有效值再 nth_element 选 kth 元素，O(N) per push
  */
 class Median : public ICallable {
 public:
@@ -185,6 +193,7 @@ public:
      * @param window 滚动窗口大小（bars 数）
      */
     Median(int32_t window);
+    ~Median();
     virtual context_t operator()(const Map<String, context_t>& args);
 
 private:
@@ -192,6 +201,7 @@ private:
     int32_t _count;       // 当前已填充数量
     int32_t _nextIndex;   // 下一个写入位置（环形缓冲）
     std::vector<double> _buffer;  // 滑动窗口缓冲区
+    SkipNaNState* _skipState;  // 复用 MA/STD 的 skipNaN 状态；析构里释放
 };
 
 /**

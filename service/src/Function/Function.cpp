@@ -468,18 +468,25 @@ VPCorr::VPCorr(int32_t window)
 
 // ── Median 实现 ───────────────────────────────────────────────
 //
-// 滑动窗口中位数：与 np.median 行为一致
-//   - 奇数窗口 (k=2n+1): 中位数 = sorted[k/2]
-//   - 偶数窗口 (k=2n):   中位数 = (sorted[k/2 - 1] + sorted[k/2]) / 2
-//
-// 实现: 每次 push 调用一次 nth_element 把窗口中位数所在位置放好；
-//       总复杂度 O(N) per call（n=window, 通常 20-100）
-//
-// 与 STD/ZScore 类似区分窗口填满前返回 NaN，避免污染交叉信号。
+// 滚动窗口中位数（pandas rolling(skipna=True) 语义，固定跳过 NaN）：
+//   - 窗口按 bar 推进，长度 = 最近 N 根 bar；NaN 的 bar 也占一格
+//   - NaN / ±inf 不参与统计，只对有效值做 nth_element
+//   - 有效值个数为奇数: 中位数 = sorted[k/2]
+//   - 有效值个数为偶数: 中位数 = (sorted[k/2 - 1] + sorted[k/2]) / 2
+//   - 一个有效值都没有: NaN
 Median::Median(int32_t window)
-    : _window(window), _count(0), _nextIndex(0)
+    : _window(window), _count(0), _nextIndex(0), _skipState(nullptr)
 {
     _buffer.resize(window, 0.0);
+    _skipState = new SkipNaNState();
+    _skipState->_minPeriods = 1;   // 至少 1 个有效值就出值
+    _skipState->_validCount = 0;
+}
+
+Median::~Median() {
+    if (_skipState) {
+        delete _skipState;
+    }
 }
 
 context_t Median::operator()(const Map<String, context_t>& args) {
@@ -496,22 +503,36 @@ context_t Median::operator()(const Map<String, context_t>& args) {
         }
     }, args.begin()->second);
 
-    // 窗口未满时仅追加，满了再覆盖最旧值（环形缓冲）
-    if (_count < _window) {
-        _buffer[_count] = value;
-        ++_count;
-    } else {
-        _buffer[_nextIndex] = value;
-        _nextIndex = (_nextIndex + 1) % _window;
-    }
+    // 环形缓冲推进（NaN 也占一格，窗口长度不变）；复用 MA/STD 的 skipNaN push。
+    // Median 每次全量重算，没有累加器要重建，onEvict/onAdd 不做事，
+    // pushSkipNaNBar 返回的 needRecompute 标志忽略。
+    int32_t stepsSinceRecompute = 0;
+    pushSkipNaNBar(
+        _buffer, _count, _nextIndex, stepsSinceRecompute, _skipState->_validCount, value,
+        [](double) {}, [](double) {}
+    );
 
     // 数据不足窗口时返回 NaN（与其他函数行为一致）
     if (_count < _window) {
         return std::nan("nan");
     }
 
-    // nth_element 找中位数位置: 偶数窗口需要两个中位值
-    std::vector<double> tmp(_buffer.begin(), _buffer.begin() + _count);
+    // 只收集有效值：NaN / ±inf 既不进入排序也不参与取值
+    std::vector<double> tmp;
+    tmp.reserve(static_cast<size_t>(_skipState->_validCount));
+    for (int32_t i = 0; i < _count; ++i) {
+        const double v = _buffer[i];
+        if (std::isfinite(v)) {
+            tmp.push_back(v);
+        }
+    }
+
+    // 窗口内一个有效值都没有时返回 NaN
+    if (_skipState->_validCount < _skipState->_minPeriods) {
+        return std::nan("nan");
+    }
+
+    // nth_element 找中位数位置: 有效值个数为偶数时需要两个中位值
     if (tmp.size() % 2 == 1) {
         size_t mid = tmp.size() / 2;
         std::nth_element(tmp.begin(), tmp.begin() + mid, tmp.end());

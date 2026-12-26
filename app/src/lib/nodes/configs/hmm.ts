@@ -37,6 +37,12 @@ export const hmmNode: NodeRegistryEntry = {
       description: '用于参数初始化，保证可复现' },
     { key: 'state_labels', label: '状态标签', type: 'text', default: 'state0,state1,state2',
       placeholder: '逗号分隔的状态名称，仅用于展示' },
+    { key: 'state_order', label: '状态排序', type: 'select', default: 'none', options: [
+      { label: '不重排', value: 'none' },
+      { label: '按漂移重排', value: 'drift' },
+    ], description: '训练后按各状态观测均值升序重排状态编号。drift 时 n_states=3 对应 0=下跌、1=震荡、2=上涨，避免每次重训编号含义翻转' },
+    { key: 'skip_while_warming', label: '预热期不产出', type: 'boolean', default: false,
+      description: '开启后预热期特征未就绪时跳过整轮（下游节点当轮不执行）；关闭则输出状态 -1（未知）并继续跑完当轮' },
   ],
   example: { n_states: 3, features: 'close,volatility' }
 }

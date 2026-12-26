@@ -44,6 +44,8 @@ export const cusumNode: NodeRegistryEntry = {
     { key: 'consensus_threshold', label: '共识阈值', type: 'number', default: 2, min: 1, max: 20,
       dependsOn: 'mode', dependsValue: 'consensus',
       description: 'Consensus 模式：最少多少个资产同向触发才输出全局信号' },
+    { key: 'threshold_cap', label: '阈值上限', type: 'number', default: 10.0, min: 0, max: 100, step: 1,
+      description: '触发阈值 h 的上限（h ≤ cap × σ），防止波动率放大时阈值失控。0=不封顶' },
   ],
   example: { mode: 'momentum', lambda: 0.5, threshold_multiplier: 4.0, min_obs: 30, calibrate_period: 0 }
 }

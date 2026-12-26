@@ -146,11 +146,12 @@ const nlohmann::json FundamentalNode::getParams() {
 bool FundamentalNode::Init(const nlohmann::json& config) {
     auto params = config.value("params", nlohmann::json::object());
 
-    // 解析参数
-    String categoriesStr = params.value("categories", params.value("数据类别", ""));
-    String fieldsStr = params.value("fields", params.value("字段", ""));
-    _lookback = params.value("lookback", params.value("历史期数", 8));
-    String mode = params.value("alignMode", params.value("时间对齐", "latest"));
+    // 解析参数：readString/readInt 同时兼容画布格式 {"key": {"value": ...}}
+    // 与脚本格式 {"key": 扁平值}；参数一律使用英文 key
+    String categoriesStr = readString(params, "categories");
+    String fieldsStr = readString(params, "fields");
+    _lookback = readInt(params, "lookback", 8);
+    String mode = readString(params, "alignMode", "latest");
     _alignMode = AlignMode::Latest;
 
     // 解析类别列表

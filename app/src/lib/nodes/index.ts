@@ -7,6 +7,7 @@
 
 import './configs/input'
 import './configs/macroInput'
+import './configs/fundamental'
 import './configs/function'
 import './configs/signal'
 import './configs/execution'

@@ -158,6 +158,16 @@ int QuoteDB::importCsv(const std::string& org_csv_path,
 
     // 解析 CSV → Map<datetime, Row>（按 datetime 对齐合并）
     auto parseCsv = [](const std::string& path, Map<String, Row>& out) -> int {
+        // 量额字段：空串或解析失败按 0 处理
+        auto numOrZero = [](const std::string& s) -> double {
+            if (s.empty()) return 0.0;
+            try {
+                double v = std::stod(s);
+                return std::isfinite(v) ? v : 0.0;
+            } catch (...) {
+                return 0.0;
+            }
+        };
         std::ifstream ifs(path);
         if (!ifs.is_open()) {
             SPDLOG_ERROR("[QuoteDB] Cannot open: {}", path);
@@ -198,8 +208,9 @@ int QuoteDB::importCsv(const std::string& org_csv_path,
                 r.close  = std::stod(cols[2]);
                 r.high   = std::stod(cols[3]);
                 r.low    = std::stod(cols[4]);
-                r.volume = static_cast<int64_t>(std::stod(cols[5]));
-                r.turnover = std::stod(cols[6]);
+                // 停牌日的量额是空串，按 0 收（当天无成交），不丢整行
+                r.volume = static_cast<int64_t>(numOrZero(cols[5]));
+                r.turnover = numOrZero(cols[6]);
                 r.ext = (r.volume == 0 || (r.open == 0 && r.close == 0 && r.high == 0 && r.low == 0)) ? 0x01 : 0;
                 out[r.datetime] = std::move(r);
                 ++count;

@@ -89,6 +89,12 @@ export const basicIndexNode: NodeRegistryEntry = {
       pattern: '^\\d+$',
       errorMsg: '格式错误，必须为正整数（窗口长度以 bar 计）',
       description: '滑动窗口大小，单位是 bar 而非时间。MA=平滑周期，STD=标准差窗口，Return=回溯步数，R2=拟合窗口，ZScore=标准化窗口，VPCorr=相关系数窗口，ATR=TR均值周期，CumMax=区间最高价的回看窗口（留空默认 252 bar）。同一配置挂在日线输入上就是 N 个交易日，挂在周频输入（freq=1w）上就是 N 周，无需换算' },
+    { key: 'skipNaN', label: '跳过缺失值', type: 'boolean', default: false,
+      description: '开启后 MA/STD 在窗口内按有效值计算（pandas skipna 语义），窗口内出现缺失不再整窗作废；关闭时窗口有缺失就不出值' },
+    { key: 'minPeriods', label: '最少有效值', type: 'number', default: 0, min: 0,
+      description: '窗口内至少需要多少个有效值才输出（仅 skipNaN 开启时生效）。0=要求整个窗口都有有效值' },
+    { key: 'ddof', label: '自由度调整', type: 'number', default: 0, min: 0,
+      description: 'STD 的自由度修正（仅 skipNaN 开启时生效）：0=除以 N，1=除以 N-1（与 pandas 默认一致）' },
   ],
   example: { method: 'MA', range: 5 }
 }

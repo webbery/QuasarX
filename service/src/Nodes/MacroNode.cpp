@@ -21,11 +21,12 @@ const nlohmann::json MacroInputNode::getParams() {
 bool MacroInputNode::Init(const nlohmann::json& config) {
     auto params = config.value("params", nlohmann::json::object());
 
-    // 解析参数（支持英文 key 和中文 label）
-    _country = params.value("country", params.value("国家", "usa"));
-    _indicator = params.value("indicator", params.value("指标", "sofr"));
-    _seriesId = params.value("seriesId", params.value("Series ID", ""));
-    _fillMethod = params.value("fillMethod", params.value("填充方式", "forward"));
+    // 解析参数：readString 同时兼容画布格式 {"key": {"value": ...}}
+    // 与脚本格式 {"key": 扁平值}；参数一律使用英文 key
+    _country = readString(params, "country", "usa");
+    _indicator = readString(params, "indicator", "sofr");
+    _seriesId = readString(params, "seriesId");
+    _fillMethod = readString(params, "fillMethod", "forward");
 
     // 美国数据默认使用 T-1 滞后
     if (_country == "usa" && _fillMethod == "forward") {
