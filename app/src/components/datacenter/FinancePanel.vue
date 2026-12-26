@@ -6,6 +6,7 @@ import PromptDialog from '../PromptDialog.vue'
 import StrategyPoolSelect from './StrategyPoolSelect.vue'
 import { isAShareStock, symbolMatches } from '@/lib/symbol'
 import SymbolCode from '../SymbolCode.vue'
+import DataTablePager from './DataTablePager.vue'
 import { useRemoteStrategies } from './composables/useRemoteStrategies'
 import { useIsLoggedIn } from './composables/useSession'
 
@@ -84,8 +85,6 @@ const pagedFinanceItems = computed(() => {
     const start = (financePage.value - 1) * pageSize.value
     return filteredFinanceItems.value.slice(start, start + pageSize.value)
 })
-
-const financeTotalPages = computed(() => Math.ceil(filteredFinanceItems.value.length / pageSize.value))
 
 // 筛选条件变化 → 回到第一页，否则可能停在已被过滤掉的空页上
 watch(financeSymbolFilter, () => { financePage.value = 1 })
@@ -277,7 +276,7 @@ const onLoadFinanceData = async () => {
         const resp = await axios.get(`https://${server}/v0/finance`, {
             params, headers: { 'Authorization': token || '' }
         })
-        financeTables.value = resp.data.tables || []
+        financeTables.value = (resp.data.tables || []).filter((t: any) => t.category !== 'margin_daily')
         financePage.value = 1
         financeStatus.value = `查询完成，共 ${financeFlatItems.value.length} 条记录`
     } catch (err: any) {
@@ -621,15 +620,15 @@ const onBatchUpdateFinance = async () => {
                         <i class="fas fa-sync-alt"></i> 批量更新 ({{ selectedFinance.size }})
                     </button>
                 </div>
-                <div class="pagination-center" v-if="financeTotalPages > 1">
-                    <button class="page-btn" :disabled="financePage === 1" @click="financePage--">
-                        <i class="fas fa-angle-left"></i>
-                    </button>
-                    <span class="page-info">第 {{ financePage }} / {{ financeTotalPages }} 页（共 {{ filteredFinanceItems.length }} 条，总计 {{ financeFlatItems.length }} 条）</span>
-                    <button class="page-btn" :disabled="financePage === financeTotalPages" @click="financePage++">
-                        <i class="fas fa-angle-right"></i>
-                    </button>
-                </div>
+                <DataTablePager
+                    v-model:page="financePage"
+                    v-model:page-size="pageSize"
+                    :total="filteredFinanceItems.length"
+                    :total-all="financeFlatItems.length"
+                    :loading="financeLoading"
+                    show-refresh
+                    @refresh="onLoadFinanceData"
+                />
             </div>
 
             <div v-if="financeTables.length > 0 && filteredFinanceItems.length === 0" class="empty-text">

@@ -154,6 +154,56 @@
             </div>
           </template>
         </div>
+
+        <!-- 两融 -->
+        <div v-show="activeTab === 'margin'" class="tab-pane">
+          <div v-if="margin.length === 0" class="empty-tip small">
+            <i class="fas fa-info-circle"></i> 该标的暂无两融数据
+          </div>
+          <template v-else>
+            <div class="metric-row">
+              <div class="metric-card">
+                <div class="metric-label">最新交易日</div>
+                <div class="metric-value">{{ marginSummary?.date || '—' }}</div>
+              </div>
+              <div class="metric-card">
+                <div class="metric-label">融资余额</div>
+                <div class="metric-value">{{ formatNum(marginSummary?.rz_balance) }}</div>
+                <div class="metric-hint">元</div>
+              </div>
+              <div class="metric-card">
+                <div class="metric-label">融券余量</div>
+                <div class="metric-value">{{ formatNum(marginSummary?.rq_volume) }}</div>
+                <div class="metric-hint">股</div>
+              </div>
+              <div class="metric-card">
+                <div class="metric-label">两融余额</div>
+                <div class="metric-value">{{ formatNum(marginSummary?.total_balance) }}</div>
+                <div class="metric-hint">元</div>
+              </div>
+            </div>
+            <table class="detail-table compact">
+              <thead>
+                <tr>
+                  <th>交易日</th>
+                  <th class="num">融资余额(元)</th>
+                  <th class="num">融资买入额(元)</th>
+                  <th class="num">融券余量(股)</th>
+                  <th class="num">两融余额(元)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(r, i) in marginRows" :key="i">
+                  <td>{{ r.stat_date }}</td>
+                  <td class="num">{{ formatNum(r.rz_balance) }}</td>
+                  <td class="num">{{ formatNum(r.rz_buy) }}</td>
+                  <td class="num">{{ formatNum(r.rq_volume) }}</td>
+                  <td class="num">{{ formatNum(r.total_balance) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </template>
+        </div>
       </template>
     </div>
   </div>
@@ -174,6 +224,7 @@ const props = defineProps<{
   symbol: string | null
   freq: string
   table?: string | null
+  tab?: DetailTab | null
 }>()
 
 const {
@@ -184,6 +235,7 @@ const {
   historyHfq,
   dividends,
   finance,
+  margin,
   setSymbol,
   switchTab,
   deleteKLine,
@@ -191,6 +243,7 @@ const {
   adjFactorSeries,
   latestAdjFactor,
   dividendSummary,
+  marginSummary,
 } = useSymbolDetailData()
 
 const tableName = computed(() => props.table || (props.symbol ? inferTable(props.symbol, props.freq) : ''))
@@ -225,7 +278,11 @@ const tabs: { id: DetailTab; label: string; icon: string }[] = [
   { id: 'hfq',      label: '后复权', icon: 'fas fa-chart-area' },
   { id: 'dividend', label: '分红',   icon: 'fas fa-coins' },
   { id: 'finance',  label: '基本面', icon: 'fas fa-file-invoice-dollar' },
+  { id: 'margin',   label: '两融',   icon: 'fas fa-money-bill-transfer' },
 ]
+
+// 两融明细按交易日倒序展示（后端返回旧→新）
+const marginRows = computed(() => [...margin.value].reverse())
 
 const freqLabel = computed(() => getFreqLabel(props.freq || '1d'))
 const isDaily = computed(() => isDailyFreq(props.freq || '1d'))
@@ -235,9 +292,17 @@ watch(
   () => props.symbol,
   (s) => {
     symbolName.value = s ? (getSymbolName(s) || '') : ''
-    if (s) setSymbol(s, props.freq || '1d', activeTab.value)
+    if (s) setSymbol(s, props.freq || '1d', props.tab || activeTab.value)
   },
   { immediate: true },
+)
+
+// 数据中心指定初始 tab（如两融面板点行进来直接落到两融页）
+watch(
+  () => props.tab,
+  (t) => {
+    if (t && t !== activeTab.value) switchTab(t)
+  },
 )
 
 function onTabClick(id: DetailTab) {

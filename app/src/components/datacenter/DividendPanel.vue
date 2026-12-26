@@ -5,6 +5,7 @@ import sseService from '@/ts/SSEService'
 import PromptDialog from '../PromptDialog.vue'
 import StrategyPoolSelect from './StrategyPoolSelect.vue'
 import SymbolCode from '../SymbolCode.vue'
+import DataTablePager from './DataTablePager.vue'
 import { useRemoteStrategies } from './composables/useRemoteStrategies'
 import { useIsLoggedIn } from './composables/useSession'
 
@@ -53,17 +54,11 @@ const isUpdatingDividend = ref(false)
 // 分红分页
 const dividendPage = ref(1)
 const dividendPageSize = ref(20)
-const dividendJumpPage = ref(1)
 
-const dividendTotalPages = computed(() => Math.max(1, Math.ceil(dividendResults.value.length / dividendPageSize.value)))
 const pagedDividendResults = computed(() => {
     const start = (dividendPage.value - 1) * dividendPageSize.value
     return dividendResults.value.slice(start, start + dividendPageSize.value)
 })
-const onDividendJumpPage = () => {
-    dividendPage.value = Math.max(1, Math.min(dividendJumpPage.value, dividendTotalPages.value))
-    dividendJumpPage.value = dividendPage.value
-}
 
 // SSE 完成事件 handler（模块级 const 保证 on/off 同引用）
 const onDividendDownloadDone = (msg: any) => {
@@ -357,34 +352,14 @@ const onUpdateDividendLatest = async () => {
             </div>
 
             <!-- 分页 -->
-            <div class="pagination-center" v-if="dividendResults.length > 0">
-                <button class="page-btn" @click="onLoadDividendData" :disabled="dividendLoading" title="刷新数据">
-                    <i class="fas fa-sync-alt" :class="{ 'fa-spin': dividendLoading }"></i>
-                </button>
-                <button class="page-btn" :disabled="dividendPage === 1" @click="dividendPage = 1">
-                    <i class="fas fa-angle-double-left"></i>
-                </button>
-                <button class="page-btn" :disabled="dividendPage === 1" @click="dividendPage--">
-                    <i class="fas fa-angle-left"></i>
-                </button>
-                <span class="page-info">第 {{ dividendPage }} / {{ dividendTotalPages }} 页 (共 {{ dividendResults.length }} 条)</span>
-                <button class="page-btn" :disabled="dividendPage === dividendTotalPages" @click="dividendPage++">
-                    <i class="fas fa-angle-right"></i>
-                </button>
-                <button class="page-btn" :disabled="dividendPage === dividendTotalPages" @click="dividendPage = dividendTotalPages">
-                    <i class="fas fa-angle-double-right"></i>
-                </button>
-                <select class="page-size-select" v-model.number="dividendPageSize" @change="dividendPage = 1">
-                    <option :value="10">10 条/页</option>
-                    <option :value="20">20 条/页</option>
-                    <option :value="50">50 条/页</option>
-                    <option :value="100">100 条/页</option>
-                </select>
-                <span class="page-jump">
-                    跳至 <input type="number" class="page-jump-input" min="1" :max="dividendTotalPages"
-                          v-model.number="dividendJumpPage" @keyup.enter="onDividendJumpPage"> 页
-                </span>
-            </div>
+            <DataTablePager
+                v-model:page="dividendPage"
+                v-model:page-size="dividendPageSize"
+                :total="dividendResults.length"
+                :loading="dividendLoading"
+                show-refresh
+                @refresh="onLoadDividendData"
+            />
 
             <div v-if="dividendResults.length === 0 && !dividendLoading && dividendLoaded" class="empty-text">
                 <i class="fas fa-info-circle"></i> 暂无分红数据

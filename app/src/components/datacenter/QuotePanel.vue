@@ -7,6 +7,8 @@ import PromptDialog from '../PromptDialog.vue'
 import StrategyPoolSelect from './StrategyPoolSelect.vue'
 import { symbolMatches } from '@/lib/symbol'
 import SymbolCode from '../SymbolCode.vue'
+import DataTablePager from './DataTablePager.vue'
+import CollapsibleSection from './CollapsibleSection.vue'
 import { useRemoteStrategies } from './composables/useRemoteStrategies'
 import { useIsLoggedIn } from './composables/useSession'
 
@@ -263,9 +265,6 @@ const pagedSymbols = computed(() => {
     const start = (currentPage.value - 1) * pageSize.value
     return flatSymbols.value.slice(start, start + pageSize.value)
 })
-
-// 总页数
-const totalPages = computed(() => Math.ceil(flatSymbols.value.length / pageSize.value))
 
 // 当前页是否全选
 const isAllSelected = computed(() => {
@@ -1150,14 +1149,7 @@ const onHandleDeleteAllQuoteData = async () => {
 <template>
     <div class="tab-content">
         <!-- 下载区 -->
-        <div class="download-section">
-            <div class="section-header" @click="downloadExpanded = !downloadExpanded">
-                <div class="section-title">
-                    <i class="fas fa-download"></i> 数据下载
-                </div>
-                <i class="fas chevron-icon" :class="downloadExpanded ? 'fa-chevron-up' : 'fa-chevron-down'"></i>
-            </div>
-            <div v-show="downloadExpanded" class="download-body">
+        <CollapsibleSection v-model:expanded="downloadExpanded" title="数据下载" icon="fas fa-download">
                 <!-- 统一下载入口：按标的 / 按策略 / 批量选中 -->
                 <div class="download-cards-grid">
                     <!-- 按标的下载 -->
@@ -1331,8 +1323,7 @@ const onHandleDeleteAllQuoteData = async () => {
                         {{ tickDownloadStatus }}
                     </div>
                 </div>
-            </div>
-        </div>
+        </CollapsibleSection>
 
         <!-- 数据管理区 -->
         <div class="manage-section">
@@ -1451,30 +1442,15 @@ const onHandleDeleteAllQuoteData = async () => {
                             {{ deleting ? '删除中...' : '清空 Tick' }}
                         </button>
                     </div>
-                    <div class="pagination-center" v-if="allFlatSymbols.length > 0">
-                        <button class="page-btn" @click="loadQuoteData" :disabled="loadingQuoteData" title="刷新数据">
-                            <i class="fas fa-sync-alt" :class="{ 'fa-spin': loadingQuoteData }"></i>
-                        </button>
-                        <button class="page-btn" :disabled="currentPage === 1" @click="currentPage = 1">
-                            <i class="fas fa-angle-double-left"></i>
-                        </button>
-                        <button class="page-btn" :disabled="currentPage === 1" @click="currentPage--">
-                            <i class="fas fa-angle-left"></i>
-                        </button>
-                        <span class="page-info">第 {{ currentPage }} / {{ totalPages }} 页（共 {{ flatSymbols.length }} 条，总计 {{ allFlatSymbols.length }} 条）</span>
-                        <button class="page-btn" :disabled="currentPage === totalPages" @click="currentPage++">
-                            <i class="fas fa-angle-right"></i>
-                        </button>
-                        <button class="page-btn" :disabled="currentPage === totalPages" @click="currentPage = totalPages">
-                            <i class="fas fa-angle-double-right"></i>
-                        </button>
-                        <select class="page-size-select" v-model.number="pageSize" @change="currentPage = 1">
-                            <option :value="10">10 条/页</option>
-                            <option :value="20">20 条/页</option>
-                            <option :value="50">50 条/页</option>
-                            <option :value="100">100 条/页</option>
-                        </select>
-                    </div>
+                    <DataTablePager
+                        v-model:page="currentPage"
+                        v-model:page-size="pageSize"
+                        :total="flatSymbols.length"
+                        :total-all="allFlatSymbols.length"
+                        :loading="loadingQuoteData"
+                        show-refresh
+                        @refresh="loadQuoteData"
+                    />
                 </div>
             </div>
 

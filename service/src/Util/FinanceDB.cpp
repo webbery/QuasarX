@@ -549,7 +549,6 @@ nlohmann::json FinanceDB::query(const String& category,
 
     result["code"] = symbol;
     result["category"] = category;
-    result["name"] = cat_it->second.name;
     result["count"] = static_cast<int>(row_count);
 
     nlohmann::json::array_t data;
@@ -615,6 +614,47 @@ Vector<String> FinanceDB::listSymbols(const String& table) {
     }
     duckdb_destroy_result(&res);
     return symbols;
+}
+
+// ═══════════════════════════════════════════════════════════
+//  标级聚合：每个标的的起始日期 / 最新日期 / 行数
+// ═══════════════════════════════════════════════════════════
+
+nlohmann::json FinanceDB::queryCategorySymbolRanges(const String& table) {
+    nlohmann::json result = nlohmann::json::array();
+    if (!isInitialized()) return result;
+    if (!isValidCategory(table)) return result;
+
+    String sql = fmt::format(
+        "SELECT symbol, strftime(MIN(stat_date), '%Y-%m-%d'), strftime(MAX(stat_date), '%Y-%m-%d'), "
+        "COUNT(*) FROM {} GROUP BY symbol ORDER BY symbol",
+        table);
+
+    std::lock_guard<std::recursive_mutex> lock(mtx());
+    duckdb_result res;
+    if (duckdb_query(conn(), sql.c_str(), &res) != DuckDBSuccess) {
+        const char* err = duckdb_result_error(&res);
+        SPDLOG_ERROR("[FinanceDB] queryCategorySymbolRanges({}): {}", table, err ? err : "unknown");
+        duckdb_destroy_result(&res);
+        return result;
+    }
+
+    idx_t rows = duckdb_row_count(&res);
+    for (idx_t i = 0; i < rows; i++) {
+        nlohmann::json item;
+        int64_t encoded = duckdb_value_int64(&res, 0, i);
+        item["symbol"] = decodeSymbol(encoded);
+        char* start = duckdb_value_varchar(&res, 1, i);
+        char* end = duckdb_value_varchar(&res, 2, i);
+        item["start_date"] = start ? start : "";
+        item["end_date"] = end ? end : "";
+        if (start) duckdb_free(start);
+        if (end) duckdb_free(end);
+        item["count"] = static_cast<int64_t>(duckdb_value_int64(&res, 3, i));
+        result.push_back(std::move(item));
+    }
+    duckdb_destroy_result(&res);
+    return result;
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -723,8 +763,6 @@ nlohmann::json FinanceDB::queryCategoryOverview(const String& table, int recent_
         return result;
     }
     if (recent_days <= 0) recent_days = 30;
-
-    result["name"] = categoryName(table);
 
     std::lock_guard<std::recursive_mutex> lock(mtx());
 

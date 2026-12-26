@@ -5,7 +5,7 @@ import { getGlobalStorage } from '@/ts/globalStorage'
 import { parseBackendDatetime } from '@/ts/dateUtils'
 import { symbolToId, exchangeLower } from '@/lib/symbol'
 
-export type DetailTab = 'quote' | 'hfq' | 'dividend' | 'finance'
+export type DetailTab = 'quote' | 'hfq' | 'dividend' | 'finance' | 'margin'
 
 export interface HistoryBar {
   datetime: string   // YYYY-MM-DD 或 YYYY-MM-DD HH:mm:ss
@@ -29,6 +29,19 @@ export interface FinanceRow {
   stat_date: string
   pub_date?: string
   [k: string]: any
+}
+
+export interface MarginRow {
+  stat_date: string
+  pub_date?: string
+  rz_balance?: number | null   // 融资余额（元）
+  rz_buy?: number | null       // 融资买入额（元）
+  rz_repay?: number | null     // 融资偿还额（元，仅上交所有）
+  rq_volume?: number | null    // 融券余量（股）
+  rq_sell?: number | null      // 融券卖出量（股）
+  rq_repay?: number | null     // 融券偿还量（股，仅上交所有）
+  rq_balance?: number | null   // 融券余额（元，沪市明细不给）
+  total_balance?: number | null // 融资融券余额（元）
 }
 
 const FREQ_LABELS: Record<string, string> = {
@@ -64,6 +77,7 @@ export function useSymbolDetailData() {
   const historyHfq = ref<HistoryBar[]>([])   // 后复权
   const dividends = ref<DividendRow[]>([])
   const finance = ref<Record<string, FinanceRow[]>>({})  // category → rows
+  const margin = ref<MarginRow[]>([])
 
   // 频率（DataCenter 选中行带过来的，detail 内部展示用）
   const freq = ref<string>('1d')
@@ -74,11 +88,13 @@ export function useSymbolDetailData() {
     historyHfq: Map<string, HistoryBar[]>
     dividends: Map<string, DividendRow[]>
     finance: Map<string, Record<string, FinanceRow[]>>
+    margin: Map<string, MarginRow[]>
   } = {
     historyRaw: new Map(),
     historyHfq: new Map(),
     dividends: new Map(),
     finance: new Map(),
+    margin: new Map(),
   }
 
   let currentSymbol = ''
@@ -101,6 +117,7 @@ export function useSymbolDetailData() {
     historyHfq.value = cache.historyHfq.get(historyKey(symbol, f, 1)) || []
     dividends.value = cache.dividends.get(divKey(symbol)) || []
     finance.value = cache.finance.get(finKey(symbol)) || {}
+    margin.value = cache.margin.get(divKey(symbol)) || []
   }
 
   async function loadHistory(symbol: string, f: string, right: 0 | 1) {
@@ -167,6 +184,27 @@ export function useSymbolDetailData() {
     if (currentSymbol === symbol) finance.value = results
   }
 
+  async function loadMargin(symbol: string) {
+    if (cache.margin.has(divKey(symbol))) return
+    const resp = await axios.get('/v0/margin', {
+      params: { symbol, limit: 250 },
+    })
+    const rows: MarginRow[] = (resp.data?.data || []).map((r: any) => ({
+      stat_date: r.stat_date,
+      pub_date: r.pub_date,
+      rz_balance: r.rz_balance ?? null,
+      rz_buy: r.rz_buy ?? null,
+      rz_repay: r.rz_repay ?? null,
+      rq_volume: r.rq_volume ?? null,
+      rq_sell: r.rq_sell ?? null,
+      rq_repay: r.rq_repay ?? null,
+      rq_balance: r.rq_balance ?? null,
+      total_balance: r.total_balance ?? null,
+    }))
+    cache.margin.set(divKey(symbol), rows)
+    if (currentSymbol === symbol) margin.value = rows
+  }
+
   /**
    * 主调用入口。symbol: '600000.SH'，freq: '1d' / '5m' 等。
    * 不传 tab 时只加载当前激活 tab 的数据（懒加载）。
@@ -178,6 +216,7 @@ export function useSymbolDetailData() {
     try {
       resetForSymbol(symbol, f)
       const target = tab || activeTab.value
+      if (tab) activeTab.value = tab
       switch (target) {
         case 'quote':
           await loadHistory(symbol, f, 0)
@@ -190,6 +229,9 @@ export function useSymbolDetailData() {
           break
         case 'finance':
           await loadFinance(symbol)
+          break
+        case 'margin':
+          await loadMargin(symbol)
           break
       }
     } catch (e: any) {
@@ -223,6 +265,11 @@ export function useSymbolDetailData() {
         break
       case 'finance':
         if (!cache.finance.has(finKey(currentSymbol))) {
+          await setSymbol(currentSymbol, freq.value, tab)
+        }
+        break
+      case 'margin':
+        if (!cache.margin.has(divKey(currentSymbol))) {
           await setSymbol(currentSymbol, freq.value, tab)
         }
         break
@@ -268,6 +315,19 @@ export function useSymbolDetailData() {
       if (rows.length) out[cat] = rows[rows.length - 1]
     }
     return out
+  })
+
+  /** 两融摘要：最新一条明细 */
+  const marginSummary = computed(() => {
+    const rows = margin.value
+    if (!rows.length) return null
+    const last = rows[rows.length - 1]
+    return {
+      date: last.stat_date,
+      total_balance: last.total_balance,
+      rz_balance: last.rz_balance,
+      rq_volume: last.rq_volume,
+    }
   })
 
   /**
@@ -340,6 +400,7 @@ export function useSymbolDetailData() {
     historyHfq,
     dividends,
     finance,
+    margin,
     // actions
     setSymbol,
     switchTab,
@@ -350,6 +411,7 @@ export function useSymbolDetailData() {
     latestAdjFactor,
     dividendSummary,
     financeSummary,
+    marginSummary,
     // utils
     getSymbolName,
     symbolToId,

@@ -3,6 +3,7 @@ import { ref, computed, watch, onMounted, nextTick } from 'vue'
 import axios from 'axios'
 import sseService from '@/ts/SSEService'
 import PromptDialog from '../PromptDialog.vue'
+import DataTablePager from './DataTablePager.vue'
 import { useHistoryStore } from '@/stores/history'
 import { extractSecuritiesFromFlowData } from '@/lib/strategyPool'
 import { useIsLoggedIn } from './composables/useSession'
@@ -34,7 +35,6 @@ const optionFilterExchange = ref('')
 const optionFilterProduct = ref('')
 const optionPage = ref(1)
 const optionPageSize = ref(20)
-const optionJumpPage = ref<number>(1)
 const selectedOptionContract = ref<any>(null)
 const optionSortField = ref<'start_date' | 'end_date' | ''>('')
 const optionSortAsc = ref(true)
@@ -84,9 +84,6 @@ watch(optionStrategy, async (name) => {
     }
 })
 
-const optionTotalPages = computed(() =>
-    Math.max(1, Math.ceil(optionContracts.value.length / optionPageSize.value))
-)
 const sortedOptionContracts = computed(() => {
     const arr = [...optionContracts.value]
     if (!optionSortField.value) return arr
@@ -253,12 +250,6 @@ const onOptionDeleteContract = async (contract: any) => {
     } catch (err: any) {
         optionStatus.value = `删除失败: ${err.response?.data?.message || err.message}`
     }
-}
-
-const onOptionJumpPage = () => {
-    const p = Math.max(1, Math.min(optionJumpPage.value, optionTotalPages.value))
-    optionPage.value = p
-    optionJumpPage.value = p
 }
 
 const onOptionSort = (field: 'start_date' | 'end_date') => {
@@ -487,25 +478,14 @@ const onOptionDeleteAll = async () => {
                         </tbody>
                     </table>
                 </div>
-                <div class="pagination-center" v-if="optionContracts.length > 0">
-                    <button class="page-btn" :disabled="optionPage === 1" @click="optionPage = 1">
-                        <i class="fas fa-angle-double-left"></i>
-                    </button>
-                    <button class="page-btn" :disabled="optionPage === 1" @click="optionPage--">
-                        <i class="fas fa-angle-left"></i>
-                    </button>
-                    <span class="page-info">第 {{ optionPage }} / {{ optionTotalPages }} 页 (共 {{ optionContracts.length }} 合约)</span>
-                    <button class="page-btn" :disabled="optionPage === optionTotalPages" @click="optionPage++">
-                        <i class="fas fa-angle-right"></i>
-                    </button>
-                    <button class="page-btn" :disabled="optionPage === optionTotalPages" @click="optionPage = optionTotalPages">
-                        <i class="fas fa-angle-double-right"></i>
-                    </button>
-                    <span class="page-jump">
-                        跳至 <input type="number" class="page-jump-input" min="1" :max="optionTotalPages"
-                              v-model.number="optionJumpPage" @keyup.enter="onOptionJumpPage"> 页
-                    </span>
-                </div>
+                <DataTablePager
+                    v-model:page="optionPage"
+                    v-model:page-size="optionPageSize"
+                    :total="optionContracts.length"
+                    unit="合约"
+                    show-refresh
+                    @refresh="onLoadOptionContracts"
+                />
             </div>
         </div>
         <PromptDialog ref="promptDialogRef" />

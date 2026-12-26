@@ -49,6 +49,9 @@ public:
 
     Vector<String> listSymbols(const String& table);
 
+    /// 类目表里每个标的的起始日期、最新日期与行数。
+    nlohmann::json queryCategorySymbolRanges(const String& table);
+
     bool dropTable(const String& table);
 
     bool deleteSymbol(const String& table, const String& symbol);

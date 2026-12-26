@@ -75,6 +75,7 @@ void MarginHandler::post(const httplib::Request& req, httplib::Response& res) {
 //
 //  ?symbol=sh.600000[&start][&end][&limit]   某标的历史
 //  ?date=YYYY-MM-DD[&limit]                  某交易日全市场
+//  ?mode=symbols[&days=N]                    概览 + 每个标的的起始日期/最新日期/行数
 //  无参数 / ?summary=1[&days=N]              数据概览
 // ═══════════════════════════════════════════════════════════
 
@@ -87,6 +88,7 @@ void MarginHandler::get(const httplib::Request& req, httplib::Response& res) {
     auto start = req.get_param_value("start");
     auto end = req.get_param_value("end");
     auto limit_str = req.get_param_value("limit");
+    auto mode = req.get_param_value("mode");
 
     // ── 按交易日查全市场 ──
     if (!date.empty()) {
@@ -130,6 +132,13 @@ void MarginHandler::get(const httplib::Request& req, httplib::Response& res) {
     int days = days_str.empty() ? 30 : std::stoi(days_str);
     days = std::min(days, 250);
     auto result = financeDB.queryCategoryOverview(kMarginTable, days);
+
+    // 标级聚合：附带每个标的的起始日期 / 最新日期 / 行数
+    if (mode == "symbols") {
+        result["mode"] = "symbols";
+        result["symbol_list"] = financeDB.queryCategorySymbolRanges(kMarginTable);
+    }
+
     res.set_content(result.dump(), "application/json");
 }
 

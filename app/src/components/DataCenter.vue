@@ -36,6 +36,13 @@
             >
                 <i class="fas fa-globe"></i> 宏观数据
             </button>
+            <button
+                class="tab-btn"
+                :class="{ active: activeTab === 'margin' }"
+                @click="activeTab = 'margin'"
+            >
+                <i class="fas fa-money-bill-transfer"></i> 两融数据
+            </button>
         </div>
 
         <!-- 各 Tab 独立面板组件 -->
@@ -44,6 +51,7 @@
         <DividendPanel v-show="activeTab === 'dividend'" :active="activeTab === 'dividend'" />
         <OptionPanel v-show="activeTab === 'option'" />
         <MacroPanel v-show="activeTab === 'macro'" @macro-data-click="(payload: any) => emit('macro-data-click', payload)" />
+        <MarginPanel v-show="activeTab === 'margin'" :active="activeTab === 'margin'" />
     </div>
 </template>
 
@@ -56,11 +64,12 @@ import FinancePanel from './datacenter/FinancePanel.vue'
 import DividendPanel from './datacenter/DividendPanel.vue'
 import OptionPanel from './datacenter/OptionPanel.vue'
 import MacroPanel from './datacenter/MacroPanel.vue'
+import MarginPanel from './datacenter/MarginPanel.vue'
 
 const emit = defineEmits(['load-version', 'strategy-click', 'macro-data-click'])
 
 // Tab 状态
-const activeTab = ref<'quote' | 'finance' | 'dividend' | 'option' | 'macro'>('quote')
+const activeTab = ref<'quote' | 'finance' | 'dividend' | 'option' | 'macro' | 'margin'>('quote')
 
 // 远程 service 策略清单：各面板共用同一份（模块级状态）
 const historyStore = useHistoryStore()

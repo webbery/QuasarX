@@ -784,6 +784,36 @@ select option {
     font-weight: 600;
 }
 
+/* ── 两融概览卡 ── */
+.margin-overview {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+    margin-bottom: 12px;
+}
+.margin-card {
+    border: 1px solid rgba(74, 85, 104, 0.25);
+    border-radius: 6px;
+    padding: 10px 12px;
+    background: rgba(15, 20, 35, 0.3);
+}
+.margin-card-label {
+    color: #999;
+    font-size: 11px;
+    margin-bottom: 4px;
+}
+.margin-card-value {
+    color: #4a9eff;
+    font-size: 16px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+.margin-card-hint {
+    color: #666;
+    font-size: 10px;
+    margin-top: 2px;
+}
+
 /* ── 分页控件 ── */
 .pagination {
     display: flex;

@@ -216,6 +216,7 @@
           :symbol="selectedDataCenterSymbol"
           :freq="selectedDataCenterFreq"
           :table="selectedDataCenterTable"
+          :tab="selectedDataCenterTab"
         />
       </div>
     </aside>
@@ -514,6 +515,7 @@ const selectedDataCenterSymbol = ref(null)
 const selectedOptionContract = ref(null)
 const selectedDataCenterFreq = ref('1d')
 const selectedDataCenterTable = ref(null)
+const selectedDataCenterTab = ref(null)
 // 投资组合相关
 const currentStrategyId = ref('')  // 当前策略图 ID
 const currentPortfolioConfig = ref(null)  // 当前选中的组合配置
@@ -764,12 +766,13 @@ const onVisualizeStrategy = (event) => {
  * 数据中心选中标的：更新右侧面板 props
  */
 const onDataCenterSymbolSelected = (event) => {
-  const { symbol, freq, table } = event.detail || {}
+  const { symbol, freq, table, tab } = event.detail || {}
   if (!symbol) return
   selectedDataCenterSymbol.value = symbol
   selectedOptionContract.value = null  // 切换时清除期权选中
   if (freq) selectedDataCenterFreq.value = freq
   if (table) selectedDataCenterTable.value = table
+  selectedDataCenterTab.value = tab || null
 }
 
 const onDataCenterOptionSelected = (event) => {

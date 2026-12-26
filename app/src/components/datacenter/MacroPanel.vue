@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
 import axios from 'axios'
+import CollapsibleSection from './CollapsibleSection.vue'
 
 const props = defineProps<{ active?: boolean }>()
 
@@ -266,14 +267,7 @@ watch(() => props.active, (active) => {
         </div>
 
         <!-- 下载区 -->
-        <div class="download-section">
-            <div class="section-header" @click="macroDownloadExpanded = !macroDownloadExpanded">
-                <div class="section-title">
-                    <i class="fas fa-download"></i> 数据下载
-                </div>
-                <i class="fas chevron-icon" :class="macroDownloadExpanded ? 'fa-chevron-up' : 'fa-chevron-down'"></i>
-            </div>
-            <div v-show="macroDownloadExpanded" class="download-body">
+        <CollapsibleSection v-model:expanded="macroDownloadExpanded" title="数据下载" icon="fas fa-download">
                 <div class="download-card">
                     <div class="card-title"><i class="fas fa-chart-area"></i> 下载宏观指标</div>
                     <div class="input-row">
@@ -318,8 +312,7 @@ watch(() => props.active, (active) => {
                         {{ macroStatus }}
                     </div>
                 </div>
-            </div>
-        </div>
+        </CollapsibleSection>
 
         <!-- 宏观数据列表 -->
         <div class="manage-section">
