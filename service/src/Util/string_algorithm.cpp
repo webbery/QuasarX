@@ -1,6 +1,7 @@
 #include "Util/string_algorithm.h"
 #include <algorithm>
 #include <iostream>
+#include <limits>
 #include <sstream>
 #ifdef WIN32
 #include <tchar.h>
@@ -229,6 +230,16 @@ String format_sse(const String& event, const Map<String, String>& data)
     value += "id:" + std::to_string(++_sseID) + "\n";
     value += "data:" + payload.dump() + "\n\n";
     return value;
+}
+
+double parse_double(const String& s)
+{
+    if (s.empty()) return std::numeric_limits<double>::quiet_NaN();
+    try {
+        return std::stod(s);
+    } catch (...) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
 }
 
 String to_sse_string(symbol_t symbol, const TradeReport& report) {

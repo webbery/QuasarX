@@ -100,13 +100,14 @@ void QuoteDB::ensureTable(const std::string& table) {
             close       DOUBLE,
             high        DOUBLE,
             low         DOUBLE,
-            volume      BIGINT,
-            turnover    DOUBLE,
-            ext         TINYINT DEFAULT 0,
-            adj_open    DOUBLE,
-            adj_close   DOUBLE,
-            adj_high    DOUBLE,
-            adj_low     DOUBLE,
+            volume        BIGINT,
+            amount        DOUBLE,
+            ext           TINYINT DEFAULT 0,
+            adj_open      DOUBLE,
+            adj_close     DOUBLE,
+            adj_high      DOUBLE,
+            adj_low       DOUBLE,
+            turnover_rate DOUBLE,
             UNIQUE(symbol, datetime)
         )
     )", table);
@@ -151,9 +152,12 @@ int QuoteDB::importCsv(const std::string& org_csv_path,
 
     struct Row {
         std::string datetime;
-        double open, close, high, low, turnover;
-        int64_t volume;
-        uint8_t ext;
+        double open = 0, close = 0, high = 0, low = 0;
+        double amount = 0;
+        double turnover_rate = 0;
+        bool has_turnover_rate = false;
+        int64_t volume = 0;
+        uint8_t ext = 0;
     };
 
     // 解析 CSV → Map<datetime, Row>（按 datetime 对齐合并）
@@ -210,7 +214,18 @@ int QuoteDB::importCsv(const std::string& org_csv_path,
                 r.low    = std::stod(cols[4]);
                 // 停牌日的量额是空串，按 0 收（当天无成交），不丢整行
                 r.volume = static_cast<int64_t>(numOrZero(cols[5]));
-                r.turnover = numOrZero(cols[6]);
+                r.amount = numOrZero(cols[6]);
+                // 第 8 列为日线换手率；分钟线只有 7 列，turnover_rate 保持 NULL
+                if (cols.size() >= 8 && !cols[7].empty()) {
+                    try {
+                        double tr = std::stod(cols[7]);
+                        if (std::isfinite(tr)) {
+                            r.turnover_rate = tr;
+                            r.has_turnover_rate = true;
+                        }
+                    } catch (...) {
+                    }
+                }
                 r.ext = (r.volume == 0 || (r.open == 0 && r.close == 0 && r.high == 0 && r.low == 0)) ? 0x01 : 0;
                 out[r.datetime] = std::move(r);
                 ++count;
@@ -241,7 +256,9 @@ int QuoteDB::importCsv(const std::string& org_csv_path,
         double open = 0, close = 0, high = 0, low = 0;      // 原始
         double adj_open = 0, adj_close = 0, adj_high = 0, adj_low = 0;  // 复权
         int64_t volume = 0;
-        double turnover = 0;
+        double amount = 0;
+        double turnover_rate = 0;
+        bool has_turnover_rate = false;
         uint8_t ext = 0;
     };
     std::vector<MergedRow> merged;
@@ -251,7 +268,9 @@ int QuoteDB::importCsv(const std::string& org_csv_path,
         MergedRow m;
         m.datetime = dt;
         m.open = r.open; m.close = r.close; m.high = r.high; m.low = r.low;
-        m.volume = r.volume; m.turnover = r.turnover; m.ext = r.ext;
+        m.volume = r.volume; m.amount = r.amount;
+        m.turnover_rate = r.turnover_rate; m.has_turnover_rate = r.has_turnover_rate;
+        m.ext = r.ext;
         auto it = hfq_rows.find(dt);
         if (it != hfq_rows.end()) {
             m.adj_open = it->second.open;
@@ -268,7 +287,9 @@ int QuoteDB::importCsv(const std::string& org_csv_path,
             m.datetime = dt;
             m.adj_open = r.open; m.adj_close = r.close;
             m.adj_high = r.high; m.adj_low = r.low;
-            m.volume = r.volume; m.turnover = r.turnover; m.ext = r.ext;
+            m.volume = r.volume; m.amount = r.amount;
+            m.turnover_rate = r.turnover_rate; m.has_turnover_rate = r.has_turnover_rate;
+            m.ext = r.ext;
             merged.push_back(std::move(m));
         }
     }
@@ -348,7 +369,7 @@ int QuoteDB::importCsv(const std::string& org_csv_path,
     {
         duckdb_prepared_statement upd = nullptr;
         std::string upd_sql = fmt::format(
-            "UPDATE {} SET open=?, close=?, high=?, low=?, volume=?, turnover=?, ext=?, "
+            "UPDATE {} SET open=?, close=?, high=?, low=?, volume=?, amount=?, turnover_rate=?, ext=?, "
             "adj_open=?, adj_close=?, adj_high=?, adj_low=? WHERE symbol=? AND datetime=?",
             table);
         if (duckdb_prepare(conn(), upd_sql.c_str(), &upd) != DuckDBSuccess) {
@@ -367,14 +388,18 @@ int QuoteDB::importCsv(const std::string& org_csv_path,
             if (st == DuckDBSuccess) st = duckdb_bind_double(upd, 3, m.high);
             if (st == DuckDBSuccess) st = duckdb_bind_double(upd, 4, m.low);
             if (st == DuckDBSuccess) st = duckdb_bind_int64(upd, 5, m.volume);
-            if (st == DuckDBSuccess) st = duckdb_bind_double(upd, 6, m.turnover);
-            if (st == DuckDBSuccess) st = duckdb_bind_int64(upd, 7, m.ext);
-            if (st == DuckDBSuccess) st = duckdb_bind_double(upd, 8, m.adj_open);
-            if (st == DuckDBSuccess) st = duckdb_bind_double(upd, 9, m.adj_close);
-            if (st == DuckDBSuccess) st = duckdb_bind_double(upd, 10, m.adj_high);
-            if (st == DuckDBSuccess) st = duckdb_bind_double(upd, 11, m.adj_low);
-            if (st == DuckDBSuccess) st = duckdb_bind_int64(upd, 12, sym_encoded);
-            if (st == DuckDBSuccess) st = duckdb_bind_timestamp(upd, 13, duckdb_timestamp{FromNaiveTimestamp(m.datetime)});
+            if (st == DuckDBSuccess) st = duckdb_bind_double(upd, 6, m.amount);
+            if (st == DuckDBSuccess) {
+                st = m.has_turnover_rate ? duckdb_bind_double(upd, 7, m.turnover_rate)
+                                         : duckdb_bind_null(upd, 7);
+            }
+            if (st == DuckDBSuccess) st = duckdb_bind_int64(upd, 8, m.ext);
+            if (st == DuckDBSuccess) st = duckdb_bind_double(upd, 9, m.adj_open);
+            if (st == DuckDBSuccess) st = duckdb_bind_double(upd, 10, m.adj_close);
+            if (st == DuckDBSuccess) st = duckdb_bind_double(upd, 11, m.adj_high);
+            if (st == DuckDBSuccess) st = duckdb_bind_double(upd, 12, m.adj_low);
+            if (st == DuckDBSuccess) st = duckdb_bind_int64(upd, 13, sym_encoded);
+            if (st == DuckDBSuccess) st = duckdb_bind_timestamp(upd, 14, duckdb_timestamp{FromNaiveTimestamp(m.datetime)});
 
             if (st != DuckDBSuccess) {
                 SPDLOG_ERROR("[QuoteDB] bind update failed at {}", m.datetime);
@@ -424,12 +449,16 @@ int QuoteDB::importCsv(const std::string& org_csv_path,
         if (st == DuckDBSuccess) st = duckdb_append_double(appender, m.high);       // high
         if (st == DuckDBSuccess) st = duckdb_append_double(appender, m.low);        // low
         if (st == DuckDBSuccess) st = duckdb_append_int64(appender, m.volume);      // volume
-        if (st == DuckDBSuccess) st = duckdb_append_double(appender, m.turnover);   // turnover
+        if (st == DuckDBSuccess) st = duckdb_append_double(appender, m.amount);     // amount
         if (st == DuckDBSuccess) st = duckdb_append_int64(appender, m.ext);         // ext
         if (st == DuckDBSuccess) st = duckdb_append_double(appender, m.adj_open);   // adj_open
         if (st == DuckDBSuccess) st = duckdb_append_double(appender, m.adj_close);  // adj_close
         if (st == DuckDBSuccess) st = duckdb_append_double(appender, m.adj_high);   // adj_high
         if (st == DuckDBSuccess) st = duckdb_append_double(appender, m.adj_low);    // adj_low
+        if (st == DuckDBSuccess) {
+            st = m.has_turnover_rate ? duckdb_append_double(appender, m.turnover_rate)
+                                     : duckdb_append_null(appender);                // turnover_rate
+        }
         if (st == DuckDBSuccess) st = duckdb_appender_end_row(appender);
 
         if (st != DuckDBSuccess) {
@@ -507,18 +536,19 @@ bool QuoteDB::upsertBar(const std::string& table, const QuoteBar& bar) {
     double adj_low   = bar.adj_low   > 0 ? bar.adj_low   : bar.low;
 
     std::string sql = fmt::format(
-        "INSERT INTO {} (symbol, datetime, open, close, high, low, volume, turnover, ext, "
+        "INSERT INTO {} (symbol, datetime, open, close, high, low, volume, amount, turnover_rate, ext, "
         "adj_open, adj_close, adj_high, adj_low) "
-        "VALUES ({}, '{}', {:.6f}, {:.6f}, {:.6f}, {:.6f}, {}, {:.4f}, {}, "
+        "VALUES ({}, '{}', {:.6f}, {:.6f}, {:.6f}, {:.6f}, {}, {:.4f}, {:.4f}, {}, "
         "{:.6f}, {:.6f}, {:.6f}, {:.6f}) "
         "ON CONFLICT(symbol, datetime) DO UPDATE SET "
         "open=excluded.open, close=excluded.close, high=excluded.high, low=excluded.low, "
-        "volume=excluded.volume, turnover=excluded.turnover, ext=excluded.ext, "
+        "volume=excluded.volume, amount=excluded.amount, turnover_rate=excluded.turnover_rate, "
+        "ext=excluded.ext, "
         "adj_open=excluded.adj_open, adj_close=excluded.adj_close, "
         "adj_high=excluded.adj_high, adj_low=excluded.adj_low",
         table, sym_encoded, bar.datetime,
         bar.open, bar.close, bar.high, bar.low,
-        bar.volume, bar.turnover, (int)bar.ext,
+        bar.volume, bar.amount, bar.turnover_rate, (int)bar.ext,
         adj_open, adj_close, adj_high, adj_low);
 
     std::string err = execWithError(sql);
@@ -556,7 +586,7 @@ std::vector<QuoteBar> QuoteDB::query(const std::string& table,
     int64_t sym_encoded = encodeSymbol(symbol);
 
     std::string sql = fmt::format(
-        "SELECT symbol, CAST(datetime AS VARCHAR), open, close, high, low, volume, turnover, ext, "
+        "SELECT symbol, CAST(datetime AS VARCHAR), open, close, high, low, volume, amount, turnover_rate, ext, "
         "adj_open, adj_close, adj_high, adj_low "
         "FROM {} WHERE symbol = {}", table, sym_encoded);
 
@@ -592,12 +622,15 @@ std::vector<QuoteBar> QuoteDB::query(const std::string& table,
         bar.high     = duckdb_value_double(&res, 4, i);
         bar.low      = duckdb_value_double(&res, 5, i);
         bar.volume   = duckdb_value_int64(&res, 6, i);
-        bar.turnover = duckdb_value_double(&res, 7, i);
-        bar.ext      = static_cast<uint8_t>(duckdb_value_int8(&res, 8, i));
-        bar.adj_open  = duckdb_value_double(&res, 9, i);
-        bar.adj_close = duckdb_value_double(&res, 10, i);
-        bar.adj_high  = duckdb_value_double(&res, 11, i);
-        bar.adj_low   = duckdb_value_double(&res, 12, i);
+        bar.amount   = duckdb_value_double(&res, 7, i);
+        bar.turnover_rate = duckdb_value_is_null(&res, 8, i)
+                                ? 0.0
+                                : duckdb_value_double(&res, 8, i);
+        bar.ext      = static_cast<uint8_t>(duckdb_value_int8(&res, 9, i));
+        bar.adj_open  = duckdb_value_double(&res, 10, i);
+        bar.adj_close = duckdb_value_double(&res, 11, i);
+        bar.adj_high  = duckdb_value_double(&res, 12, i);
+        bar.adj_low   = duckdb_value_double(&res, 13, i);
         result.push_back(std::move(bar));
     }
 
@@ -846,4 +879,66 @@ double QuoteDB::getLatestClose(const std::string& table, const std::string& symb
     }
     duckdb_destroy_result(&result);
     return close;
+}
+
+std::vector<QuoteBar> QuoteDB::querySymbols(const std::string& table,
+                                            const std::vector<symbol_t>& symbols,
+                                            const std::string& start_time,
+                                            const std::string& end_time) {
+    std::lock_guard<std::recursive_mutex> lock(mtx());
+    std::vector<QuoteBar> result;
+    if (!isInitialized() || symbols.empty()) return result;
+
+    std::string inList = "(";
+    for (size_t i = 0; i < symbols.size(); ++i) {
+        int64_t val = 0;
+        std::memcpy(&val, &symbols[i], sizeof(symbol_t));
+        if (i) inList += ",";
+        inList += std::to_string(val);
+    }
+    inList += ")";
+
+    std::string sql = fmt::format(
+        "SELECT symbol, CAST(datetime AS VARCHAR), open, close, high, low, volume, amount, "
+        "turnover_rate, ext, adj_open, adj_close, adj_high, adj_low "
+        "FROM {} WHERE symbol IN {}", table, inList);
+    if (!start_time.empty()) sql += fmt::format(" AND datetime >= '{}'", start_time);
+    if (!end_time.empty()) sql += fmt::format(" AND datetime <= '{}'", end_time);
+    sql += " ORDER BY symbol, datetime";
+
+    duckdb_result res;
+    if (duckdb_query(conn(), sql.c_str(), &res) != DuckDBSuccess) {
+        const char* err = duckdb_result_error(&res);
+        SPDLOG_ERROR("[QuoteDB] querySymbols failed: {}", err ? err : "unknown");
+        duckdb_destroy_result(&res);
+        return result;
+    }
+
+    const idx_t rows = duckdb_row_count(&res);
+    result.reserve(static_cast<size_t>(rows));
+    for (idx_t i = 0; i < rows; ++i) {
+        QuoteBar bar;
+        const int64_t sym = duckdb_value_int64(&res, 0, i);
+        bar.symbol = decodeSymbol(sym);
+        char* dt = duckdb_value_varchar(&res, 1, i);
+        bar.datetime = dt ? dt : "";
+        if (dt) duckdb_free(dt);
+        bar.open = duckdb_value_double(&res, 2, i);
+        bar.close = duckdb_value_double(&res, 3, i);
+        bar.high = duckdb_value_double(&res, 4, i);
+        bar.low = duckdb_value_double(&res, 5, i);
+        bar.volume = duckdb_value_int64(&res, 6, i);
+        bar.amount = duckdb_value_double(&res, 7, i);
+        bar.turnover_rate = duckdb_value_is_null(&res, 8, i)
+                                ? 0.0
+                                : duckdb_value_double(&res, 8, i);
+        bar.ext = static_cast<uint8_t>(duckdb_value_int8(&res, 9, i));
+        bar.adj_open = duckdb_value_double(&res, 10, i);
+        bar.adj_close = duckdb_value_double(&res, 11, i);
+        bar.adj_high = duckdb_value_double(&res, 12, i);
+        bar.adj_low = duckdb_value_double(&res, 13, i);
+        result.push_back(std::move(bar));
+    }
+    duckdb_destroy_result(&res);
+    return result;
 }

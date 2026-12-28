@@ -29,6 +29,122 @@ BarFreq parseBarFreq(const String& str);
 /// BarFreq 转字符串
 String toString(BarFreq freq);
 
+// === 宏观序列目录 ===
+
+/// 宏观序列标识（一个指标可能含多条序列，如 treasury_yield 含 4 条 FRED 曲线）
+enum class MacroSeriesId {
+    None = 0,        // 单序列指标（如 china/m2）
+    SOFR,
+    DGS2, DGS5, DGS10, DGS30,
+    T10Y2Y, T10Y3M,
+    DEXCHUS, DEXUSEU, DEXJPUS, DEXHKUS, DEXUSUK, DEXUSAL, DEXUSCA,
+};
+
+/// 宏观数据源
+enum class MacroSource {
+    None = 0,
+    FRED,       // FRED API（美国）
+    Akshare,    // akshare（中美）
+};
+
+/// 宏观数值单位（粗分类）
+enum class MacroUnit {
+    None = 0,
+    Percent,    // 百分比
+    Currency,   // 汇率
+    Amount,     // 金额 / 数量类
+    Index,      // 指数
+    Ratio,      // 比值
+};
+
+/// 单条宏观序列的静态口径定义（目录条目）
+///
+/// 落库文本（series_id / 名称 / 单位 / 来源 / 频率）全部来自这份目录。
+/// 发布滞后（_pubLagMonths）也只在这里维护 —— 表里不存滞后列，
+/// 入库时按「统计日所在月的 1 号 + 滞后月数」算出可得日落库。
+struct MacroSeriesDef {
+    MacroSeriesId _id;        // 枚举标识
+    const char* _country;     // 落库文本
+    const char* _indicator;   // 落库文本
+    const char* _seriesId;    // 落库文本；空 = 单序列指标
+    const char* _name;        // 落库文本
+    MacroSource _source;      // 枚举
+    MacroUnit _unit;          // 枚举
+    BarFreq _freq;            // 枚举（复用 Quote 的频率）
+    int _pubLagMonths;        // 发布滞后（月数）
+};
+
+/// 宏观序列目录（频率 / 单位 / 来源 / 发布滞后的唯一事实来源）
+const Vector<MacroSeriesDef>& macroSeriesCatalog();
+
+/// 查目录条目：country + indicator + series_id。
+/// series_id 为空时按「单序列指标」匹配；该指标在目录里只有一条记录时
+/// 也返回它（源数据没带 series_id 的场景，如 usa/sofr → SOFR）。
+const MacroSeriesDef* findMacroSeriesDef(const String& country,
+                                         const String& indicator,
+                                         const String& series_id = "");
+
+/// series_key 规则：有 series_id → "{country}/{indicator}/{series_id}"；
+/// 单序列指标 → "{country}/{indicator}"
+String macroSeriesKey(const String& country,
+                      const String& indicator,
+                      const String& series_id = "");
+
+/// 落库文本（与枚举一一对应）
+const char* macroSourceText(MacroSource source);
+const char* macroUnitText(MacroUnit unit);
+
+/// 可得日：日频 = 统计日；月频 = 统计日所在月的 1 号 + 滞后月数
+/// （月末 2026-08-31 + 2 个月 → 2026-10-01）
+String macroAvailableDate(const String& stat_date, BarFreq freq, int pub_lag_months);
+
+/// 解析出的序列口径
+struct MacroSeriesInfo {
+    String _seriesKey;
+    String _country;
+    String _indicator;
+    String _seriesId;
+    String _name;
+    MacroSource _source = MacroSource::None;
+    MacroUnit _unit = MacroUnit::None;
+    BarFreq _freq = BarFreq::Day;
+    int _pubLagMonths = 0;
+};
+
+/// 按目录口径解析序列：series_id 为空且指标只有一条目录记录时，
+/// 采用该记录的 series_id（如 usa/sofr → SOFR）。
+bool resolveMacroSeries(const String& country,
+                        const String& indicator,
+                        const String& series_id,
+                        MacroSeriesInfo& out);
+
+/// 一条待写入的宏观观测值
+struct MacroObservation {
+    String _seriesKey;
+    String _statDate;       // 统计日 YYYY-MM-DD
+    String _availableDate;  // 可得日 YYYY-MM-DD
+    double _value = 0.0;
+};
+
+/// 宏观序列观测点（按可得日对齐用）
+struct MacroPoint {
+    String _avail;      // 可得日 YYYY-MM-DD
+    double _value = 0.0;
+};
+
+/// 从宏观 CSV 加载一条序列，按可得日升序返回；series_id 非空时按行过滤
+bool LoadMacroSeries(const String& db_path,
+                     const String& country,
+                     const String& indicator,
+                     const String& series_id,
+                     Vector<MacroPoint>& out,
+                     String* err = nullptr);
+
+/// 加载 M2 月度序列并计算同比（日历月位移 12 个月），按可得日升序返回
+bool LoadM2Yoy(const String& db_path,
+               Vector<MacroPoint>& out,
+               String* err = nullptr);
+
 /// 从 CSV 数据文件加载多列时间序列数据（无频率自适应）
 Map<String, Vector<double>> LoadHistoryData(
     const String& symbol,
@@ -41,7 +157,7 @@ Map<String, Vector<double>> LoadHistoryData(
 /// 从 CSV 数据文件加载多列时间序列数据（带频率自适应）
 /// 优先加载 target_freq 对应的 CSV，若不存在则查找可用频率并聚合
 /// @param symbol     标的代码 (symbol_t 类型)
-/// @param fields     字段名列表 (close/open/high/low/volume/turnover)
+/// @param fields     字段名列表 (close/open/high/low/volume/amount/turnover_rate)
 /// @param start_date 起始日期 "YYYY-MM-DD"，空字符串表示从最早开始
 /// @param end_date   结束日期 "YYYY-MM-DD"，空字符串表示到最新
 /// @param target_freq 目标频率（如 Day 表示日线），BarFreq::Min1 表示不限制频率

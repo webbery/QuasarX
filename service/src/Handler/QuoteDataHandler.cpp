@@ -228,15 +228,15 @@ bool QuoteDataHandler::exportCsv(const QuoteDataRequest& req,
         // 构建 CSV
         std::ostringstream oss;
         oss << (daily ? "date" : "datetime")
-            << ",open,high,low,close,volume,turnover,adj_open,adj_high,adj_low,adj_close\n";
+            << ",open,high,low,close,volume,amount,turnover_rate,adj_open,adj_high,adj_low,adj_close\n";
 
         for (const auto& bar : bars) {
             const std::string ts = daily ? bar.datetime.substr(0, 10) : bar.datetime;
 
-            oss << fmt::format("{},{:.2f},{:.2f},{:.2f},{:.2f},{},{:.2f},{:.2f},{:.2f},{:.2f},{:.2f}\n",
+            oss << fmt::format("{},{:.2f},{:.2f},{:.2f},{:.2f},{},{:.2f},{:.4f},{:.2f},{:.2f},{:.2f},{:.2f}\n",
                              ts,
                              bar.open, bar.high, bar.low, bar.close,
-                             bar.volume, bar.turnover,
+                             bar.volume, bar.amount, bar.turnover_rate,
                              bar.adj_open, bar.adj_high, bar.adj_low, bar.adj_close);
         }
 

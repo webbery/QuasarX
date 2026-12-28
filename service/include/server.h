@@ -238,6 +238,8 @@ public:
     // type 0-股票
     // StockHistorySimulation* CreateSimulation(const String& name, const String& strategy, int type = 0);
 private:
+    friend class SentimentHandler;
+
     void Regist();
     // void RunCammand();
 
@@ -355,6 +357,9 @@ private:
 
     /// 基本面链路
     void RunFundamentalRefresh(const String& targetDay);
+
+    /// 宏观链路：JSON → CSV → 入库 macro_data
+    void RunMacroRefresh(const String& targetDay);
 
     /// 收集所有活跃策略的标的池（去重）
     Vector<symbol_t> CollectStrategySymbols();

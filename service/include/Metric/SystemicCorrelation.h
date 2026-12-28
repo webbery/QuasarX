@@ -116,7 +116,7 @@ double initial_eta(const std::vector<double>& qhat, size_t n_init);
 
 /// 从 {data_dir}/{symbol}.csv 载入后复权收盘价, 逐日算截面统计量。
 ///
-/// 文件格式: 表头必须是 `datetime,open,close,high,low,volume,turnover`,
+/// 文件格式: 表头必须是 `datetime,open,close,high,low,volume,amount,turnover_rate`,
 /// close 取第 3 列 (col[2]) —— 与 tools/download_quote_bs.py 的输出一致。
 /// 停牌日(该标的当日无行)按前值填充 => 收益 0; 连续停牌超过 max_stale 个交易日
 /// 视为退市, 不再前值填充。

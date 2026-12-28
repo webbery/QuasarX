@@ -481,7 +481,7 @@ bool load_systemic_panel(const String& data_dir, const std::vector<String>& symb
         if (header.size() < 3 || header[0] != "datetime" || header[2] != "close") {
             return fail("文件 " + path + " 表头不符合约定",
                         "收盘价固定取第 3 列 (col[2]), 表头错位会把 open/volume 当成 close",
-                        "把表头改成 datetime,open,close,high,low,volume,turnover",
+                        "把表头改成 datetime,open,close,high,low,volume,amount,turnover_rate",
                         "python tools/download_quote_bs.py --symbol " + sym);
         }
 

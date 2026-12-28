@@ -8,7 +8,8 @@
 ///
 /// 下载：tools/download_quote_bs.py → {dst}/{asset}_org/{freq}/ 与 {asset}_hfq/{freq}/
 /// 体检：
-///   CSV 级 —— 表头必须逐列等于 datetime,open,close,high,low,volume,turnover
+///   CSV 级 —— 表头必须逐列等于 datetime,open,close,high,low,volume,amount,turnover_rate
+///             （分钟线无换手率，为 datetime,open,close,high,low,volume,amount）
 ///             （QuoteDB 是按位置解析的，表头一变价格就整体错位）；
 ///             datetime 严格递增不重复；OHLC 自洽（停牌 bar：volume=0、
 ///             量额空串或四价全 0/全空，跳过检查）；org 与 hfq 的日期集合一致

@@ -29,6 +29,9 @@
 #include "Util/QuoteDB.h"
 #include "Util/FinanceDB.h"
 #include "Util/DecisionDB.h"
+#include "Util/PythonRunner.h"
+#include "config.h"
+#include <filesystem>
 #ifdef WIN32
 #define popen _popen
 #define pclose _pclose

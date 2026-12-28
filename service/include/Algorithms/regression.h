@@ -240,6 +240,28 @@ Vec partialResidual(const Vec& y, const Mat& X,
                     const std::vector<int>& nGroups, bool addConst);
 
 // ════════════════════════════════════════════════════════════════════════════
+// 设计矩阵求解
+// ════════════════════════════════════════════════════════════════════════════
+
+/// 设计矩阵求解结果（贪心秩选择后的 OLS / 岭回归）
+struct SolveResult {
+    Vec              beta;     ///< 原列序（长度 k）；被剔除列为 NaN
+    Vec              resid;    ///< 长度 n
+    Mat              Akept;    ///< 保留列子矩阵（n×rank）
+    Mat              XtXinv;   ///< 保留列的 (X'X)^-1（rank×rank）
+    std::vector<int> kept;
+    std::vector<int> dropped;
+    int              rank = 0;
+};
+
+/// 贪心秩选择 + OLS / 岭回归求解，并给出 (X'X)^-1
+///
+/// 列按顺序贪心保留，线性相关的列剔除并记入 dropped；
+/// ridgeLambda > 0 时对非截距列加岭惩罚。
+SolveResult solveDesign(const Mat& A, const Vec& b, double ridgeLambda = 0.0,
+                        const std::vector<char>* forcedDrop = nullptr);
+
+// ════════════════════════════════════════════════════════════════════════════
 // 工具
 // ════════════════════════════════════════════════════════════════════════════
 

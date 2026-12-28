@@ -145,3 +145,6 @@ String utf16_to_utf8(const std::wstring& utf16_str);
 
 // 
 String format_sse(const String& event, const Map<String, String>& data);
+
+/// 解析浮点数；空串或解析失败返回 NaN
+double parse_double(const String& s);

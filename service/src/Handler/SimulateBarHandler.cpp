@@ -34,7 +34,8 @@ void SimulateBarHandler::post(const httplib::Request& req, httplib::Response& re
         bar.high = params.value("high", bar.close);
         bar.low = params.value("low", bar.close);
         bar.volume = params.value("volume", (int64_t)0);
-        bar.turnover = params.value("turnover", 0.0);
+        bar.amount = params.value("amount", 0.0);
+        bar.turnover_rate = params.value("turnover_rate", 0.0);
 
         // datetime 默认当天
         if (params.contains("datetime")) {

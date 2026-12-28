@@ -39,7 +39,7 @@ QuoteData::QuoteData(const String& interpreter, const String& freq)
 
 Vector<String> QuoteData::ExpectedColumns() {
     // 顺序即语义：QuoteDB::importCsv 按位置取列
-    return {"datetime", "open", "close", "high", "low", "volume", "turnover"};
+    return {"datetime", "open", "close", "high", "low", "volume", "amount", "turnover_rate"};
 }
 
 DataCategory QuoteData::CategoryOf(const String& freq) {
@@ -205,15 +205,18 @@ bool QuoteData::checkCsv(symbol_t symbol, const SymbolFiles& files) {
         return false;
     }
     Vector<String> expected = ExpectedColumns();
-    bool headerOk = (cols.size() >= expected.size());
-    if (headerOk) {
-        for (size_t i = 0; i < expected.size(); i++) {
-            if (cols[i] != expected[i]) {
-                headerOk = false;
-                break;
-            }
+    auto matches = [&](const Vector<String>& want) -> bool {
+        if (cols.size() < want.size()) return false;
+        for (size_t i = 0; i < want.size(); i++) {
+            if (cols[i] != want[i]) return false;
         }
-    }
+        return true;
+    };
+    // 日线新格式 8 列；分钟线新格式 7 列（无 turn，只有 amount）
+    const Vector<String> minuteCols =
+        {"datetime", "open", "close", "high", "low", "volume", "amount"};
+    bool headerOk = matches(expected) ||
+                    (cols.size() == minuteCols.size() && matches(minuteCols));
     if (!headerOk) {
         String got;
         for (size_t i = 0; i < cols.size(); i++) {
@@ -221,7 +224,7 @@ bool QuoteData::checkCsv(symbol_t symbol, const SymbolFiles& files) {
             got += cols[i];
         }
         WARN("[Quote] {} 表头不对，期望 {} 实际 {}", sym,
-             "datetime,open,close,high,low,volume,turnover", got);
+             "datetime,open,close,high,low,volume,amount,turnover_rate", got);
         AddIssue(cat, symbol, "", DataReason::Mismatch);
         return false;
     }
@@ -256,7 +259,7 @@ bool QuoteData::checkCsv(symbol_t symbol, const SymbolFiles& files) {
                 // 量额空串时 std::stod 抛异常，导入侧会把该行跳过（"Skip invalid row"），
                 // 体检必须与之一致：放行但丢弃，不能反过来把整个标的毙掉。
                 double open = 0, close = 0, high = 0, low = 0;
-                double volume = 0, turnover = 0;
+                double volume = 0, amount = 0;
                 auto num = [](const String& s, double& out) -> bool {
                     if (s.empty()) return false;
                     try {
@@ -271,7 +274,7 @@ bool QuoteData::checkCsv(symbol_t symbol, const SymbolFiles& files) {
                 const bool okHigh  = num(row[3], high);
                 const bool okLow   = num(row[4], low);
                 const bool okVolume = num(row[5], volume);
-                const bool okTurnover = num(row[6], turnover);
+                const bool okAmount = num(row[6], amount);
 
                 const bool pricesZero = okOpen && okClose && okHigh && okLow &&
                                         open == 0 && close == 0 && high == 0 && low == 0;
@@ -281,13 +284,13 @@ bool QuoteData::checkCsv(symbol_t symbol, const SymbolFiles& files) {
                                         open == close && close == high && high == low;
                 // 量额字段缺失：空串（解析失败）或者解析出来是 0。
                 const bool noVolume = !okVolume || volume == 0;
-                const bool noTurnover = !okTurnover || turnover == 0;
+                const bool noAmount = !okAmount || amount == 0;
                 // volume 有值且非 0 就说明当天有成交，这时价格/量额缺失是真异常。
                 // 量额双空且四价相等是停牌编码，同样不算异常。
                 const bool suspended = (okVolume && volume == 0) ||
                                        pricesZero ||
                                        (pricesEmpty && !okVolume) ||
-                                       (noVolume && noTurnover && pricesFlat);
+                                       (noVolume && noAmount && pricesFlat);
                 if (suspended && !okVolume) {
                     suspendedRows++;
                 }
@@ -306,9 +309,9 @@ bool QuoteData::checkCsv(symbol_t symbol, const SymbolFiles& files) {
                             }
                         }
                     }
-                    if (!okVolume || !okTurnover || volume < 0 || turnover < 0) {
+                    if (!okVolume || !okAmount || volume < 0 || amount < 0) {
                         badOhlc++;
-                        if (firstBad.empty()) firstBad = "volume/turnover 非法";
+                        if (firstBad.empty()) firstBad = "volume/amount 非法";
                     }
                 }
             }
@@ -329,7 +332,7 @@ bool QuoteData::checkCsv(symbol_t symbol, const SymbolFiles& files) {
             return false;
         }
         if (checkOhlc && suspendedRows > 0) {
-            INFO("[Quote] {} 有 {} 行停牌无量额（空 volume/turnover），体检放行，导入时按噪声跳过",
+            INFO("[Quote] {} 有 {} 行停牌无量额（空 volume/amount），体检放行，导入时按噪声跳过",
                  sym, suspendedRows);
         }
         return true;

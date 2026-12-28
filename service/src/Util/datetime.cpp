@@ -47,6 +47,14 @@ bool IsYmdDate(const String& str) {
     return true;
 }
 
+String CompactToIso(const String& str) {
+    if (str.size() != 8) return str;
+    for (char c : str) {
+        if (c < '0' || c > '9') return str;
+    }
+    return str.substr(0, 4) + "-" + str.substr(4, 2) + "-" + str.substr(6, 2);
+}
+
 int64_t FromNaiveTimestamp(const std::string& str) {
     int y = 0, mo = 1, d = 1, hh = 0, mi = 0, ss = 0;
     if (str.size() >= 10) {

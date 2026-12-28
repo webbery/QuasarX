@@ -1810,106 +1810,373 @@ nlohmann::json FinanceDB::recalcAllAdjPrices() {
 }
 
 // ═══════════════════════════════════════════════════════════
-//  宏观数据表
+//  宏观数据
 // ═══════════════════════════════════════════════════════════
 
+namespace {
+
+// 旧版 macro_data 以 (country, indicator, stat_date) 唯一，承载不了多序列：
+// treasury_yield 的 DGS2/DGS5/DGS10/DGS30 抢同一个键，INSERT OR REPLACE
+// 只剩最后一条 —— DGS10 根本取不到。新表用 series_key 区分序列。
+enum class MacroTableState { Missing, Legacy, Current };
+
+MacroTableState macroTableState(duckdb_connection conn,
+                                const String& table,
+                                const String& probe_column) {
+    String sql = fmt::format(
+        "SELECT column_name FROM duckdb_columns() WHERE table_name = '{}'",
+        escapeSqlLiteral(table));
+    duckdb_result res;
+    if (duckdb_query(conn, sql.c_str(), &res) != DuckDBSuccess) {
+        duckdb_destroy_result(&res);
+        return MacroTableState::Missing;
+    }
+    idx_t n = duckdb_row_count(&res);
+    bool has_probe = false;
+    for (idx_t i = 0; i < n; i++) {
+        const char* cn = duckdb_value_varchar(&res, 0, i);
+        if (cn && probe_column == cn) has_probe = true;
+    }
+    duckdb_destroy_result(&res);
+    if (n == 0) return MacroTableState::Missing;
+    return has_probe ? MacroTableState::Current : MacroTableState::Legacy;
+}
+
+// 统计日必须是 YYYY-MM-DD：乱码日期（如 M2 的 "2026骞?8鏈堜唤"）在这里
+// 就被挡掉，不会等到写库时才炸成「导入失败但计数照样自增」。
+bool isValidStatDate(const String& s) {
+    int y = 0, m = 0, d = 0;
+    if (sscanf(s.c_str(), "%d-%d-%d", &y, &m, &d) != 3) return false;
+    return s.size() >= 10 && y > 1900 && m >= 1 && m <= 12 && d >= 1 && d <= 31;
+}
+
+}  // namespace
+
 void FinanceDB::ensureMacroTable() {
-    const char* sql = R"sql(
+    // 旧表结构不兼容时改名保留（不删数据），再建新表
+    if (macroTableState(conn(), "macro_data", "series_key") == MacroTableState::Legacy) {
+        exec_unsafe("ALTER TABLE macro_data RENAME TO macro_data_legacy");
+        SPDLOG_WARN("[FinanceDB] 旧版 macro_data 结构不兼容，已改名为 macro_data_legacy"
+                    "（数据未删），按新结构重建");
+    }
+
+    // 维度表：一条记录 = 一条可独立取值的序列
+    exec_unsafe(R"sql(
+        CREATE TABLE IF NOT EXISTS macro_series (
+            series_key     VARCHAR(80) PRIMARY KEY,
+            country        VARCHAR(20) NOT NULL,
+            indicator      VARCHAR(50) NOT NULL,
+            series_id      VARCHAR(30) NOT NULL DEFAULT '',
+            name           VARCHAR(200),
+            source         VARCHAR(50),
+            unit           VARCHAR(50),
+            frequency      VARCHAR(10) NOT NULL DEFAULT '1d',
+            UNIQUE(country, indicator, series_id)
+        )
+    )sql");
+
+    // 事实表：available_date 是可得日，前视防线落在这里
+    exec_unsafe(R"sql(
         CREATE TABLE IF NOT EXISTS macro_data (
-            id          INTEGER,
-            country     VARCHAR(20) NOT NULL,
-            indicator   VARCHAR(50) NOT NULL,
-            stat_date   TIMESTAMP NOT NULL,
-            value       DOUBLE,
-            updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE(country, indicator, stat_date)
+            series_key     VARCHAR(80) NOT NULL,
+            stat_date      TIMESTAMP NOT NULL,
+            available_date TIMESTAMP NOT NULL,
+            value          DOUBLE,
+            updated_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(series_key, stat_date)
         )
-    )sql";
-    exec_unsafe(sql);
-    
-    exec_unsafe("CREATE INDEX IF NOT EXISTS idx_macro_country_indicator "
-                "ON macro_data(country, indicator, stat_date DESC)");
+    )sql");
+
+    exec_unsafe("CREATE INDEX IF NOT EXISTS idx_macro_data_avail "
+                "ON macro_data(series_key, available_date DESC)");
 }
 
-void FinanceDB::ensureMacroMetadataTable() {
-    const char* sql = R"sql(
-        CREATE TABLE IF NOT EXISTS macro_metadata (
-            indicator   VARCHAR(50) PRIMARY KEY,
-            name        VARCHAR(200),
-            source      VARCHAR(50),
-            unit        VARCHAR(50),
-            frequency   VARCHAR(20)
-        )
-    )sql";
-    exec_unsafe(sql);
+int FinanceDB::importMacroCsv(const String& csv_path,
+                              const String& country,
+                              const String& indicator) {
+    std::lock_guard<std::recursive_mutex> lock(mtx());
+    if (!isInitialized()) {
+        SPDLOG_ERROR("[FinanceDB] importMacroCsv: FinanceDB not initialized, skip {}/{}",
+                     country, indicator);
+        return -1;
+    }
+    ensureMacroTable();
+
+    std::ifstream ifs(csv_path);
+    if (!ifs.is_open()) {
+        SPDLOG_ERROR("[FinanceDB] importMacroCsv: cannot open {}", csv_path);
+        return -1;
+    }
+
+    // ── 表头：series_id,stat_date,value ──
+    String header;
+    if (!std::getline(ifs, header)) {
+        SPDLOG_WARN("[FinanceDB] importMacroCsv: empty file {}", csv_path);
+        return 0;
+    }
+    if (header.size() >= 3 &&
+        header[0] == '\xEF' && header[1] == '\xBB' && header[2] == '\xBF') {
+        header = header.substr(3);
+    }
+    int col_series = -1, col_date = -1, col_value = -1;
+    {
+        std::istringstream ss(header);
+        String tok;
+        int idx = 0;
+        while (std::getline(ss, tok, ',')) {
+            if (!tok.empty() && tok.back() == '\r') tok.pop_back();
+            if (tok == "series_id") col_series = idx;
+            else if (tok == "stat_date") col_date = idx;
+            else if (tok == "value") col_value = idx;
+            idx++;
+        }
+    }
+    if (col_date < 0 || col_value < 0) {
+        SPDLOG_ERROR("[FinanceDB] importMacroCsv: {} 缺少 stat_date / value 列", csv_path);
+        return -1;
+    }
+
+    // ── 数据行 ──
+    Vector<MacroObservation> observations;
+    Vector<MacroSeriesInfo> series_meta;
+    Map<String, MacroSeriesInfo> meta_cache;   // series_id → 口径
+    int skipped = 0;
+
+    String line;
+    while (std::getline(ifs, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+
+        std::istringstream ss(line);
+        String tok;
+        Vector<String> cols;
+        while (std::getline(ss, tok, ',')) cols.push_back(tok);
+
+        if (col_date >= static_cast<int>(cols.size()) ||
+            col_value >= static_cast<int>(cols.size())) {
+            skipped++;
+            continue;
+        }
+        String stat_date = cols[col_date];
+        if (!isValidStatDate(stat_date)) {
+            skipped++;
+            continue;
+        }
+        double value = 0;
+        try {
+            value = std::stod(cols[col_value]);
+        } catch (...) {
+            skipped++;
+            continue;
+        }
+        String series_id = (col_series >= 0 && col_series < static_cast<int>(cols.size()))
+                               ? cols[col_series] : "";
+
+        auto it = meta_cache.find(series_id);
+        if (it == meta_cache.end()) {
+            MacroSeriesInfo info;
+            resolveMacroSeries(country, indicator, series_id, info);
+            it = meta_cache.emplace(series_id, info).first;
+            series_meta.push_back(info);
+        }
+
+        MacroObservation obs;
+        obs._seriesKey = it->second._seriesKey;
+        obs._statDate = stat_date;
+        obs._availableDate = macroAvailableDate(stat_date, it->second._freq,
+                                                it->second._pubLagMonths);
+        obs._value = value;
+        observations.push_back(std::move(obs));
+    }
+
+    int written = writeMacroObservations(observations, series_meta);
+    SPDLOG_INFO("[FinanceDB] importMacroCsv {}/{}: {} 行（跳过 {} 行）",
+                country, indicator, written, skipped);
+    return written;
 }
 
-int FinanceDB::importMacroJson(const String& country, 
-                               const String& indicator,
-                               const nlohmann::json& data) {
+int FinanceDB::importMacroJson(const String& country,
+                                const String& indicator,
+                                const nlohmann::json& data) {
     if (!data.contains("data") || !data["data"].is_array()) {
         SPDLOG_WARN("[FinanceDB] importMacroJson: invalid data format");
         return -1;
     }
-    
+
     std::lock_guard<std::recursive_mutex> lock(mtx());
+    if (!isInitialized()) {
+        SPDLOG_ERROR("[FinanceDB] importMacroJson: FinanceDB not initialized, skip {}/{}",
+                     country, indicator);
+        return -1;
+    }
     ensureMacroTable();
-    
-    int count = 0;
+
+    Vector<MacroObservation> observations;
+    Vector<MacroSeriesInfo> series_meta;
+    Map<String, MacroSeriesInfo> meta_cache;   // series_id → 口径
+    int skipped = 0;
+
     for (const auto& item : data["data"]) {
         if (!item.contains("date") || !item.contains("value")) {
+            skipped++;
             continue;
         }
-        
-        String date = item["date"].get<String>();
+        if (!item["date"].is_string() || !item["value"].is_number()) {
+            skipped++;
+            continue;
+        }
+        String stat_date = item["date"].get<String>();
+        if (!isValidStatDate(stat_date)) {
+            skipped++;
+            continue;
+        }
         double value = item["value"].get<double>();
-        
-        // 使用 INSERT OR REPLACE 处理重复数据
-        String sql = fmt::format(
-            "INSERT OR REPLACE INTO macro_data "
-            "(country, indicator, stat_date, value, updated_at) "
-            "VALUES ('{}', '{}', '{}', {}, CURRENT_TIMESTAMP)",
-            escapeSqlLiteral(country), escapeSqlLiteral(indicator), escapeSqlLiteral(date), value
-        );
-        exec_unsafe(sql);
-        count++;
+        String series_id = item.contains("series_id") && item["series_id"].is_string()
+                               ? item["series_id"].get<String>() : "";
+
+        auto it = meta_cache.find(series_id);
+        if (it == meta_cache.end()) {
+            MacroSeriesInfo info;
+            resolveMacroSeries(country, indicator, series_id, info);
+            it = meta_cache.emplace(series_id, info).first;
+            series_meta.push_back(info);
+        }
+
+        MacroObservation obs;
+        obs._seriesKey = it->second._seriesKey;
+        obs._statDate = stat_date;
+        obs._availableDate = macroAvailableDate(stat_date, it->second._freq,
+                                                it->second._pubLagMonths);
+        obs._value = value;
+        observations.push_back(std::move(obs));
     }
-    
-    SPDLOG_INFO("[FinanceDB] Imported {} macro records: {}/{}", 
-                count, country, indicator);
-    return count;
+
+    int written = writeMacroObservations(observations, series_meta);
+    SPDLOG_INFO("[FinanceDB] importMacroJson {}/{}: {} 行（跳过 {} 行）",
+                country, indicator, written, skipped);
+    return written;
+}
+
+int FinanceDB::writeMacroObservations(const Vector<MacroObservation>& observations,
+                                      const Vector<MacroSeriesInfo>& series_meta) {
+    if (observations.empty()) return 0;
+
+    // ── 维度表 ──
+    int series_failed = 0;
+    for (const auto& s : series_meta) {
+        String sql = fmt::format(
+            "INSERT INTO macro_series "
+            "(series_key, country, indicator, series_id, name, source, unit, frequency) "
+            "VALUES ('{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}') "
+            "ON CONFLICT (series_key) DO UPDATE SET "
+            "name = EXCLUDED.name, source = EXCLUDED.source, "
+            "unit = EXCLUDED.unit, frequency = EXCLUDED.frequency",
+            escapeSqlLiteral(s._seriesKey), escapeSqlLiteral(s._country),
+            escapeSqlLiteral(s._indicator), escapeSqlLiteral(s._seriesId),
+            escapeSqlLiteral(s._name), escapeSqlLiteral(macroSourceText(s._source)),
+            escapeSqlLiteral(macroUnitText(s._unit)), escapeSqlLiteral(toString(s._freq)));
+        if (!exec(sql)) {
+            series_failed++;
+            SPDLOG_ERROR("[FinanceDB] macro_series 写入失败: {}", s._seriesKey);
+        }
+    }
+    if (series_failed > 0) {
+        SPDLOG_ERROR("[FinanceDB] macro_series 有 {} 条写入失败", series_failed);
+    }
+
+    // ── 事实表 ──
+    // 逐行 upsert 在这个量级会退化（ART 索引 + 高频 ON CONFLICT），
+    // 所以先灌进无约束的临时表，再一次性 set-based upsert。
+    exec_unsafe("CREATE OR REPLACE TEMP TABLE macro_stage ("
+                "series_key VARCHAR, stat_date VARCHAR, "
+                "available_date VARCHAR, value DOUBLE)");
+
+    duckdb_prepared_statement stmt = nullptr;
+    if (duckdb_prepare(conn(), "INSERT INTO macro_stage VALUES (?, ?, ?, ?)",
+                        &stmt) != DuckDBSuccess) {
+        SPDLOG_ERROR("[FinanceDB] macro_stage 预编译失败");
+        return -1;
+    }
+    int prepared = 0;
+    int failed = 0;
+    String last_error;
+    for (const auto& o : observations) {
+        duckdb_bind_varchar(stmt, 1, o._seriesKey.c_str());
+        duckdb_bind_varchar(stmt, 2, o._statDate.c_str());
+        duckdb_bind_varchar(stmt, 3, o._availableDate.c_str());
+        duckdb_bind_double(stmt, 4, o._value);
+        duckdb_result res = {};
+        const bool ok = duckdb_execute_prepared(stmt, &res) == DuckDBSuccess;
+        if (ok) {
+            prepared++;
+        } else {
+            failed++;
+            if (last_error.empty()) {
+                const char* err = duckdb_result_error(&res);
+                if (!err) err = duckdb_prepare_error(stmt);
+                last_error = err ? err : "unknown";
+            }
+        }
+        duckdb_destroy_result(&res);
+    }
+    duckdb_destroy_prepare(&stmt);
+    if (failed > 0) {
+        SPDLOG_ERROR("[FinanceDB] macro_stage 有 {} 行写入失败: {}", failed, last_error);
+    }
+
+    String upsert = R"sql(
+        INSERT INTO macro_data (series_key, stat_date, available_date, value)
+        SELECT series_key, CAST(stat_date AS TIMESTAMP),
+               CAST(available_date AS TIMESTAMP), value
+        FROM macro_stage WHERE true
+        ON CONFLICT (series_key, stat_date) DO UPDATE SET
+            value = EXCLUDED.value,
+            available_date = EXCLUDED.available_date,
+            updated_at = now()
+    )sql";
+    if (!exec(upsert)) {
+        SPDLOG_ERROR("[FinanceDB] macro_data 批量 upsert 失败");
+        return -1;
+    }
+
+    return prepared;
 }
 
 nlohmann::json FinanceDB::queryMacro(const String& country,
                                      const String& indicator,
                                      const String& start_date,
                                      const String& end_date,
-                                     int limit) {
+                                     int limit,
+                                     const String& series_id) {
     nlohmann::json result;
     result["data"] = nlohmann::json::array();
-    
+
     if (!isInitialized()) {
         result["error"] = "FinanceDB not initialized";
         return result;
     }
-    
+
     std::lock_guard<std::recursive_mutex> lock(mtx());
-    
+
     String sql = fmt::format(
-        "SELECT CAST(stat_date AS VARCHAR), value FROM macro_data "
-        "WHERE country = '{}' AND indicator = '{}'",
+        "SELECT CAST(d.stat_date AS VARCHAR), d.value, s.series_id "
+        "FROM macro_data d JOIN macro_series s ON s.series_key = d.series_key "
+        "WHERE s.country = '{}' AND s.indicator = '{}'",
         escapeSqlLiteral(country), escapeSqlLiteral(indicator)
     );
 
+    if (!series_id.empty()) {
+        sql += fmt::format(" AND s.series_id = '{}'", escapeSqlLiteral(series_id));
+    }
     if (!start_date.empty()) {
-        sql += fmt::format(" AND stat_date >= '{}'", start_date);
+        sql += fmt::format(" AND d.stat_date >= '{}'", escapeSqlLiteral(start_date));
     }
     if (!end_date.empty()) {
-        sql += fmt::format(" AND stat_date <= '{}'", end_date);
+        sql += fmt::format(" AND d.stat_date <= '{}'", escapeSqlLiteral(end_date));
     }
-    
-    sql += fmt::format(" ORDER BY stat_date DESC LIMIT {}", limit);
-    
+
+    sql += fmt::format(" ORDER BY d.stat_date DESC LIMIT {}", limit);
+
     duckdb_result res;
     if (duckdb_query(conn(), sql.c_str(), &res) != DuckDBSuccess) {
         const char* err = duckdb_result_error(&res);
@@ -1917,43 +2184,88 @@ nlohmann::json FinanceDB::queryMacro(const String& country,
         duckdb_destroy_result(&res);
         return result;
     }
-    
+
     idx_t row_count = duckdb_row_count(&res);
     for (idx_t i = 0; i < row_count; i++) {
         nlohmann::json item;
         item["date"] = duckdb_value_varchar(&res, 0, i);
         item["value"] = duckdb_value_double(&res, 1, i);
+        const char* sid = duckdb_value_varchar(&res, 2, i);
+        if (sid && sid[0] != '\0') {
+            item["series_id"] = sid;
+        }
         result["data"].push_back(item);
     }
-    
+
     duckdb_destroy_result(&res);
-    
+
     result["country"] = country;
     result["indicator"] = indicator;
     result["count"] = result["data"].size();
-    
+
+    return result;
+}
+
+nlohmann::json FinanceDB::queryMacroAsOf(const String& series_key, const String& datetime) {
+    nlohmann::json result;
+    result["found"] = false;
+
+    if (!isInitialized()) {
+        result["error"] = "FinanceDB not initialized";
+        return result;
+    }
+
+    std::lock_guard<std::recursive_mutex> lock(mtx());
+
+    // 可得日 ≤ 目标时点的最后一条 —— 前视防线的读取入口
+    String sql = fmt::format(
+        "SELECT CAST(stat_date AS VARCHAR), CAST(available_date AS VARCHAR), value "
+        "FROM macro_data WHERE series_key = '{}' AND available_date <= '{}' "
+        "ORDER BY available_date DESC LIMIT 1",
+        escapeSqlLiteral(series_key), escapeSqlLiteral(datetime)
+    );
+
+    duckdb_result res;
+    if (duckdb_query(conn(), sql.c_str(), &res) != DuckDBSuccess) {
+        const char* err = duckdb_result_error(&res);
+        result["error"] = fmt::format("Query failed: {}", err ? err : "unknown");
+        duckdb_destroy_result(&res);
+        return result;
+    }
+
+    idx_t row_count = duckdb_row_count(&res);
+    if (row_count > 0 && !duckdb_value_is_null(&res, 0, 0)) {
+        result["found"] = true;
+        result["series_key"] = series_key;
+        result["stat_date"] = duckdb_value_varchar(&res, 0, 0);
+        result["available_date"] = duckdb_value_varchar(&res, 1, 0);
+        result["value"] = duckdb_value_double(&res, 2, 0);
+    }
+
+    duckdb_destroy_result(&res);
     return result;
 }
 
 nlohmann::json FinanceDB::listMacroData() {
     nlohmann::json result;
     result["data"] = nlohmann::json::array();
-    
+
     if (!isInitialized()) {
         result["error"] = "FinanceDB not initialized";
         return result;
     }
-    
+
     std::lock_guard<std::recursive_mutex> lock(mtx());
-    
-    const char* sql = 
-        "SELECT country, indicator, COUNT(*) as count, "
-        "MIN(CAST(stat_date AS VARCHAR)) as min_date, "
-        "MAX(CAST(stat_date AS VARCHAR)) as max_date "
-        "FROM macro_data "
-        "GROUP BY country, indicator "
-        "ORDER BY country, indicator";
-    
+
+    const char* sql =
+        "SELECT s.country, s.indicator, s.series_key, s.series_id, "
+        "       COUNT(*) as count, "
+        "       MIN(CAST(d.stat_date AS VARCHAR)) as min_date, "
+        "       MAX(CAST(d.stat_date AS VARCHAR)) as max_date "
+        "FROM macro_data d JOIN macro_series s ON s.series_key = d.series_key "
+        "GROUP BY s.country, s.indicator, s.series_key, s.series_id "
+        "ORDER BY s.country, s.indicator, s.series_key";
+
     duckdb_result res;
     if (duckdb_query(conn(), sql, &res) != DuckDBSuccess) {
         const char* err = duckdb_result_error(&res);
@@ -1961,20 +2273,22 @@ nlohmann::json FinanceDB::listMacroData() {
         duckdb_destroy_result(&res);
         return result;
     }
-    
+
     idx_t row_count = duckdb_row_count(&res);
     for (idx_t i = 0; i < row_count; i++) {
         nlohmann::json item;
         item["country"] = duckdb_value_varchar(&res, 0, i);
         item["indicator"] = duckdb_value_varchar(&res, 1, i);
-        item["count"] = duckdb_value_int32(&res, 2, i);
-        item["min_date"] = duckdb_value_varchar(&res, 3, i);
-        item["max_date"] = duckdb_value_varchar(&res, 4, i);
+        item["series_key"] = duckdb_value_varchar(&res, 2, i);
+        item["series_id"] = duckdb_value_varchar(&res, 3, i);
+        item["count"] = duckdb_value_int64(&res, 4, i);
+        item["min_date"] = duckdb_value_varchar(&res, 5, i);
+        item["max_date"] = duckdb_value_varchar(&res, 6, i);
         result["data"].push_back(item);
     }
-    
+
     duckdb_destroy_result(&res);
-    
+
     return result;
 }
 
@@ -1982,34 +2296,42 @@ bool FinanceDB::deleteMacroData(const String& country, const String& indicator) 
     if (!isInitialized()) {
         return false;
     }
-    
+
     std::lock_guard<std::recursive_mutex> lock(mtx());
-    
+
     String sql = fmt::format(
-        "DELETE FROM macro_data WHERE country = '{}' AND indicator = '{}'",
+        "DELETE FROM macro_data WHERE series_key IN "
+        "(SELECT series_key FROM macro_series WHERE country = '{}' AND indicator = '{}')",
         escapeSqlLiteral(country), escapeSqlLiteral(indicator)
     );
-    
     bool success = exec(sql);
-    SPDLOG_INFO("[FinanceDB] Deleted macro data: {}/{} (success={})", 
+
+    String sql_series = fmt::format(
+        "DELETE FROM macro_series WHERE country = '{}' AND indicator = '{}'",
+        escapeSqlLiteral(country), escapeSqlLiteral(indicator)
+    );
+    success = exec(sql_series) && success;
+
+    SPDLOG_INFO("[FinanceDB] Deleted macro data: {}/{} (success={})",
                 country, indicator, success);
     return success;
 }
 
 nlohmann::json FinanceDB::queryMacroMetadata(const String& country, const String& indicator) {
     nlohmann::json result;
-    
+
     if (!isInitialized()) {
         result["error"] = "FinanceDB not initialized";
         return result;
     }
-    
+
     std::lock_guard<std::recursive_mutex> lock(mtx());
-    
+
     // 查询该 country+indicator 的最新更新时间
     String sql = fmt::format(
-        "SELECT MAX(CAST(updated_at AS VARCHAR)) as latest_update FROM macro_data "
-        "WHERE country = '{}' AND indicator = '{}'",
+        "SELECT MAX(CAST(d.updated_at AS VARCHAR)) as latest_update "
+        "FROM macro_data d JOIN macro_series s ON s.series_key = d.series_key "
+        "WHERE s.country = '{}' AND s.indicator = '{}'",
         escapeSqlLiteral(country), escapeSqlLiteral(indicator)
     );
 
@@ -2019,19 +2341,19 @@ nlohmann::json FinanceDB::queryMacroMetadata(const String& country, const String
         result["exists"] = false;
         return result;
     }
-    
+
     idx_t row_count = duckdb_row_count(&res);
     if (row_count == 0 || duckdb_value_is_null(&res, 0, 0)) {
         duckdb_destroy_result(&res);
         result["exists"] = false;
         return result;
     }
-    
+
     result["exists"] = true;
     result["latest_update"] = duckdb_value_varchar(&res, 0, 0);
-    
+
     duckdb_destroy_result(&res);
-    
+
     return result;
 }
 
@@ -2185,4 +2507,49 @@ bool FinanceDB::isMarginStock(const String& symbol) {
 
     duckdb_destroy_result(&res);
     return is_margin;
+}
+
+bool FinanceDB::queryMarginDailyRange(const String& start_date,
+                                      const String& end_date,
+                                      Vector<MarginDailyRow>& out) {
+    out.clear();
+    std::lock_guard<std::recursive_mutex> lock(mtx());
+    if (!isInitialized()) return false;
+
+    String sql = "SELECT CAST(stat_date AS VARCHAR), symbol, rz_balance, rz_buy, rz_repay, "
+                 "rq_balance, total_balance FROM margin_daily";
+    bool has_where = false;
+    if (!start_date.empty()) {
+        sql += " WHERE stat_date >= '" + escapeSqlLiteral(start_date) + "'";
+        has_where = true;
+    }
+    if (!end_date.empty()) {
+        sql += has_where ? " AND " : " WHERE ";
+        sql += "stat_date <= '" + escapeSqlLiteral(end_date) + "'";
+    }
+    sql += " ORDER BY stat_date";
+
+    duckdb_result res;
+    if (duckdb_query(conn(), sql.c_str(), &res) != DuckDBSuccess) {
+        duckdb_destroy_result(&res);
+        return false;
+    }
+    const idx_t rows = duckdb_row_count(&res);
+    out.reserve(static_cast<size_t>(rows));
+    for (idx_t i = 0; i < rows; ++i) {
+        MarginDailyRow r;
+        char* d = duckdb_value_varchar(&res, 0, i);
+        r._statDate = d ? String(d, std::min<size_t>(std::strlen(d), 10)) : "";
+        if (d) duckdb_free(d);
+        const int64_t enc = duckdb_value_int64(&res, 1, i);
+        std::memcpy(&r._symbol, &enc, sizeof(symbol_t));
+        r._rzBalance = duckdb_value_is_null(&res, 2, i) ? 0.0 : duckdb_value_double(&res, 2, i);
+        r._rzBuy = duckdb_value_is_null(&res, 3, i) ? 0.0 : duckdb_value_double(&res, 3, i);
+        r._rzRepay = duckdb_value_is_null(&res, 4, i) ? 0.0 : duckdb_value_double(&res, 4, i);
+        r._rqBalance = duckdb_value_is_null(&res, 5, i) ? 0.0 : duckdb_value_double(&res, 5, i);
+        r._totalBalance = duckdb_value_is_null(&res, 6, i) ? 0.0 : duckdb_value_double(&res, 6, i);
+        out.push_back(std::move(r));
+    }
+    duckdb_destroy_result(&res);
+    return true;
 }

@@ -50,8 +50,8 @@ ml_stats.py（仓库内 IC / Newey-West / 多重检验 / 稳定性的唯一实�
 至少包含 `<symbol>.close`。这是 C++ 引擎 /v0/ml action=collect 的产出格式。
 
 OHLCV（可选）：用于可交易性过滤和次日开盘入场。支持三种格式
-  A. 宽表 CSV：列名 `<symbol>.open/.high/.low/.close/.volume/.turnover`
-  B. 长表 CSV：列 `date,symbol,open,high,low,close,volume,turnover`
+  A. 宽表 CSV：列名 `<symbol>.open/.high/.low/.close/.volume/.amount/.turnover_rate`
+  B. 长表 CSV：列 `date,symbol,open,high,low,close,volume,amount,turnover_rate`
   C. 目录：每个标的一个 CSV，文件名即代码（如 sh.600176.csv 或 600176.SH.csv）
 没有 OHLCV 时退回 close-to-close，并在报告里明确标注"未做涨跌停/停牌/流动性过滤"。
 
@@ -446,7 +446,9 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--limit-eps", type=float, default=0.002,
                     help="涨跌停判定容差（默认 0.2%%）")
     ap.add_argument("--min-turnover", type=float, default=0.0,
-                    help="最低换手率; 0=不过滤。单位与 OHLCV 的 turnover 列一致")
+                    help="最低换手率; 0=不过滤。对应 OHLCV 的 turnover_rate 列")
+    ap.add_argument("--min-amount", type=float, default=0.0,
+                    help="最低成交额; 0=不过滤。对应 OHLCV 的 amount 列")
     ap.add_argument("--trial-count", type=int, default=0,
                     help="历史累计尝试过的特征数; 0=用本次候选数")
     ap.add_argument("--features", default="",
@@ -565,7 +567,7 @@ def main() -> None:
         if args.vol_scale:
             fwd = vol_scale_forward(fwd, close, h)
         mask = build_trade_mask(close, h, args.entry, ohlcv,
-                                args.limit_eps, args.min_turnover)
+                                args.limit_eps, args.min_turnover, args.min_amount)
         targets[h] = {"fwd": fwd, "mask": mask}
         log(f"  h={h}: 有效 forward 观测 {int(fwd.notna().sum().sum())}")
 
@@ -1077,6 +1079,8 @@ def build_markdown(args, results, feats, horizons, dev_dates, test_dates,
         extras = ["停牌", "涨跌停"]
         if args.min_turnover > 0:
             extras.append(f"换手率≥{args.min_turnover:g}")
+        if args.min_amount > 0:
+            extras.append(f"成交额≥{args.min_amount:g}")
         L.append("- 可交易性：已启用（" + "、".join(extras) + "）")
     else:
         L.append("- **可交易性：未启用**（没有 OHLCV，close-to-close，"
@@ -1266,7 +1270,7 @@ def build_markdown(args, results, feats, horizons, dev_dates, test_dates,
     L.append("- 没有 OHLCV 时是 close-to-close、无涨跌停/停牌过滤、无交易成本；"
              "top-k 超额不是可实现的 PnL。")
     L.append("- ST 和上市不足 N 日未过滤（缓存没有 ST 标记/上市日期）；"
-             "有 OHLCV 时也只过滤停牌、涨跌停和换手率。")
+             "有 OHLCV 时也只过滤停牌、涨跌停、换手率和成交额。")
     L.append("- 33 只标的、5 日重叠标签：NW t 只是近似，"
              "真实有效独立观测约 `天数/5`。")
     L.append("- pooled IC 混入时序/市场择时；选股请看横截面 IC。")

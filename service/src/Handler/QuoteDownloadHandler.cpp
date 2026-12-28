@@ -158,7 +158,8 @@ void QuoteDownloadHandler::get(const httplib::Request& req, httplib::Response& r
                 {"high", bar.high},
                 {"low", bar.low},
                 {"volume", bar.volume},
-                {"turnover", bar.turnover},
+                {"amount", bar.amount},
+                {"turnover_rate", bar.turnover_rate},
                 {"suspended", (bar.ext & 0x01) != 0}
             };
             // 仅当后复权数据存在时返回

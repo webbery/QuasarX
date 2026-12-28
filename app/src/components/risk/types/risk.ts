@@ -31,6 +31,24 @@ export interface SystemicFactorSnapshot {
 /** 系统性相关因子的加载状态 */
 export type SystemicFactorStatus = 'idle' | 'loading' | 'ready' | 'error'
 
+/** 情绪指数序列的单点（/market/sentiment?action=index） */
+export interface SentimentPoint {
+  date: string
+  index: number      // 0-100，expanding 百分位（主口径）
+  score: number      // PLS 第一成分分数的 5 日滚动均值
+  label: string      // '极度恐惧' | '恐惧' | '中性' | '贪婪' | '极度贪婪'
+}
+
+/** 情绪指数加载状态 */
+export type SentimentStatus = 'idle' | 'loading' | 'ready' | 'error'
+
+/** 情绪指数快照：最新读数 + 标签 */
+export interface SentimentSnapshot {
+  latest: SentimentPoint
+  label: string
+  updatedAt: string
+}
+
 /** 市场风险概览数据 */
 export interface MarketRiskData {
   marketType: MarketType
@@ -42,6 +60,9 @@ export interface MarketRiskData {
   declineCount: number
   sentimentIndex: number     // 0-100
   sentimentLabel: string     // '极度恐惧' | '恐惧' | '中性' | '贪婪' | '极度贪婪'
+  sentiment?: SentimentSnapshot | null   // /market/sentiment 给出的情绪指数
+  sentimentStatus?: SentimentStatus
+  sentimentError?: string
   systemic?: SystemicFactorSnapshot | null   // /risk/factor 给出的系统性相关
   systemicStatus?: SystemicFactorStatus
   systemicError?: string

@@ -536,7 +536,7 @@ void RiskFactorHandler::compute(const FactorParams& params, httplib::Response& r
         if (fail_stage == SystemicFailStage::LoadPanel) {
             SendError(res, 500, "load_systemic_panel failed", compute_err,
                       "ensure each symbol has data/stock_hfq/daily/{symbol}.csv with header "
-                      "datetime,open,close,high,low,volume,turnover",
+                      "datetime,open,close,high,low,volume,amount,turnover_rate",
                       "GET /v0/risk/factor?action=systemic&symbol=600000.SH");
         } else {
             SendError(res, 500, "estimate_score_driven failed", compute_err,

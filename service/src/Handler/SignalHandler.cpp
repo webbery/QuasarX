@@ -83,7 +83,7 @@ void SignalHandler::get(const httplib::Request& req, httplib::Response& res) {
                 original = macro_prices;
             } else {
                 // 股票/ETF行情数据
-                auto multi = LoadHistoryData(symbols[0], {"close", "open", "high", "low", "volume", "turnover"},
+                auto multi = LoadHistoryData(symbols[0], {"close", "open", "high", "low", "volume", "amount", "turnover_rate"},
                                               start_date, end_date, &dates, fill);
                 auto it = multi.find(field);
                 if (it != multi.end() && !it->second.empty()) {

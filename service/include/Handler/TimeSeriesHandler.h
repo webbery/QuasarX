@@ -19,7 +19,7 @@
  *
  * 数据来源二选一:
  *   - series:  直接传入时间序列（二维数组），symbols 可用于给各序列命名
- *   - symbols: 按标的取数，field 指定 ohlcv 域（close/open/high/low/volume/turnover）
+ *   - symbols: 按标的取数，field 指定 ohlcv 域（close/open/high/low/volume/amount/turnover_rate）
  *
  * adf / kpss 支持 on=residuals，让检验作用在协整回归残差上（EG 两步法的第二步）。
  *

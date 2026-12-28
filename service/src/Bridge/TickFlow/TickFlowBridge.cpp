@@ -711,7 +711,7 @@ void TickFlowBridge::WriteCloseDataToStock1d(const QuoteInfo& quote) {
     bar.high = quote._high;
     bar.low = quote._low;
     bar.volume = static_cast<int64_t>(quote._volume);
-    bar.turnover = static_cast<double>(quote._turnover);
+    bar.amount = static_cast<double>(quote._turnover);
     bar.ext = (bar.volume == 0) ? 0x01 : 0;  // 停牌标记（成交量归一化不改变是否为 0）
 
     // 复权因子取自库里现存序列（refreshAdjFactor 从 stock_1d 最新 bar 读出），
@@ -730,9 +730,9 @@ void TickFlowBridge::WriteCloseDataToStock1d(const QuoteInfo& quote) {
         return;
     }
     INFO("[TickFlow] WriteCloseData: {} | path=db-factor | factor={:.6f} "
-         "close={:.4f} adj_close={:.4f} volume={} turnover={:.2f}",
+         "close={:.4f} adj_close={:.4f} volume={} amount={:.2f}",
          bar.symbol, factor, bar.close, bar.adj_close,
-         static_cast<long long>(bar.volume), bar.turnover);
+         static_cast<long long>(bar.volume), bar.amount);
 
     // 写成功 → 连续失败计数清零 / 熔断关闭
     HandleCloseWriteSuccess(bar.symbol);

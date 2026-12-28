@@ -125,7 +125,7 @@ FREQ_MAP = {
 
 # 分钟线可用的指标字段（不含 turn/tradestatus/pctChg/isST —— 这些是日线专属，
 # 分钟线传入会被服务端拒绝: "30分钟线指标参数传入错误:turn"）
-DAILY_FIELDS = "date,open,high,low,close,volume,amount"
+DAILY_FIELDS = "date,open,high,low,close,volume,amount,turn"
 MINUTE_FIELDS = "date,time,code,open,high,low,close,volume,amount"
 
 # 未指定 --start 时，分钟线默认回溯年数（BaoStock 分钟线实际可回溯数年，
@@ -246,10 +246,8 @@ def normalize_columns(df: pd.DataFrame, freq: str) -> pd.DataFrame:
         'low': 'low',
         'close': 'close',
         'volume': 'volume',
-        # amount(成交额) → turnover：本项目 QuoteDB 的 turnover 语义是成交额
-        # （见 Capacity.cpp 的 turnover_adv / TickFlowBridge 的 amount→turnover），
-        # 不是 BaoStock 的 turn(换手率%)
-        'amount': 'turnover',
+        'amount': 'amount',          # 成交额(元)
+        'turn': 'turnover_rate',     # 换手率(%)，仅日线
     }
     df = df.rename(columns=col_map)
 
@@ -266,7 +264,9 @@ def normalize_columns(df: pd.DataFrame, freq: str) -> pd.DataFrame:
 
     df['datetime'] = pd.to_datetime(df['datetime'])
 
-    required = ['datetime', 'open', 'high', 'low', 'close', 'volume', 'turnover']
+    required = ['datetime', 'open', 'high', 'low', 'close', 'volume', 'amount']
+    if freq == "daily":
+        required.append('turnover_rate')
     for col in required:
         if col not in df.columns:
             return pd.DataFrame()
@@ -274,7 +274,9 @@ def normalize_columns(df: pd.DataFrame, freq: str) -> pd.DataFrame:
     df = df[required].copy()
     df = df.sort_values('datetime').reset_index(drop=True)
 
-    for col in ['open', 'high', 'low', 'close', 'volume', 'turnover']:
+    for col in required:
+        if col == 'datetime':
+            continue
         df[col] = pd.to_numeric(df[col], errors='coerce')
 
     return df
@@ -296,22 +298,32 @@ def save_csv(df: pd.DataFrame, filepath: str, use_timestamp: bool = False):
 
     os.makedirs(os.path.dirname(filepath), exist_ok=True)
 
+    has_turnover_rate = 'turnover_rate' in df.columns
+
     if use_timestamp:
         # C++ 格式: datetime 为 Unix 时间戳
         lines = []
         for _, row in df.iterrows():
             ts = int(pd.Timestamp(row['datetime']).timestamp())
-            lines.append(
+            line = (
                 f"{ts},{row['open']:.4f},{row['close']:.4f},"
                 f"{row['high']:.4f},{row['low']:.4f},{int(row['volume'])},"
-                f"{row['turnover']:.4f}"
+                f"{row['amount']:.4f}"
             )
-        csv_content = "datetime,open,close,high,low,volume,turnover\n" + "\n".join(lines)
+            if has_turnover_rate:
+                line += f",{row['turnover_rate']:.4f}"
+            lines.append(line)
+        header = "datetime,open,close,high,low,volume,amount"
+        if has_turnover_rate:
+            header += ",turnover_rate"
+        csv_content = header + "\n" + "\n".join(lines)
         with open(filepath, "w", encoding="utf-8") as f:
             f.write(csv_content)
     else:
-        # Python 格式: 标准 datetime 列
-        out_cols = ['datetime', 'open', 'close', 'high', 'low', 'volume', 'turnover']
+        # Python 格式: 标准 datetime 列；日线 8 列（含换手率），分钟线 7 列
+        out_cols = ['datetime', 'open', 'close', 'high', 'low', 'volume', 'amount']
+        if has_turnover_rate:
+            out_cols.append('turnover_rate')
         df[out_cols].to_csv(filepath, index=False)
 
     label = "C++" if use_timestamp else "Python"

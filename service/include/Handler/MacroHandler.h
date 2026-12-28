@@ -76,8 +76,6 @@ private:
     static const Set<String> VALID_INDICATORS;
     static const Set<String> VALID_COUNTRIES;
 
-    // FRED 指标 → series ID 映射
-    static const Map<String, std::vector<String>> FRED_INDICATOR_MAP;
-    // FRED 指标 → 显示名称
+    // FRED 指标 → 显示名称（序列清单取自 Util/data.h 的宏观序列目录）
     static const Map<String, String> FRED_INDICATOR_NAMES;
 };

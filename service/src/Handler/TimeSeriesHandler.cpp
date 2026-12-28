@@ -31,7 +31,7 @@ const Set<String> kActions = {
 
 /// ohlcv 域
 const Set<String> kFields = {
-    "close", "open", "high", "low", "volume", "turnover"
+    "close", "open", "high", "low", "volume", "amount", "turnover_rate"
 };
 
 /// Set → "a | b | c"（错误信息用）

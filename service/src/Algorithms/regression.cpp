@@ -1,5 +1,7 @@
 #include "Algorithms/regression.h"
 
+#include "Util/mathematics.h"
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -19,23 +21,15 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 // ── 基础工具 ────────────────────────────────────────────────────────────────
 
 inline double meanOf(const Vec& v) {
-    return v.size() > 0 ? v.mean() : kNaN;
+    return mathematics::mean(v);
 }
 
 inline double sampleStd(const Vec& v) {
-    const int n = static_cast<int>(v.size());
-    if (n < 2) return 0.0;
-    const double m = v.mean();
-    return std::sqrt((v.array() - m).square().sum() / (n - 1));
+    return mathematics::sampleStd(v);
 }
 
 inline bool isConstantColumn(const Vec& col) {
-    if (col.size() == 0) return true;
-    const double v0 = col(0);
-    for (int i = 1; i < col.size(); ++i) {
-        if (std::abs(col(i) - v0) > 1e-12) return false;
-    }
-    return true;
+    return mathematics::isConstantColumn(col);
 }
 
 /// 一行是否可用：y 与该行全部 X 有限
@@ -129,66 +123,6 @@ std::string dropReason(const Mat& A, int droppedCol, const std::vector<int>& kep
 
 // ── 求解器 ──────────────────────────────────────────────────────────────────
 
-struct SolveResult {
-    Vec              beta;     ///< 原列序（长度 k）；被剔除列为 NaN
-    Vec              resid;    ///< 长度 n
-    Mat              Akept;    ///< 保留列子矩阵（n×rank）
-    Mat              XtXinv;   ///< 保留列的 (X'X)^-1（rank×rank）
-    std::vector<int> kept;
-    std::vector<int> dropped;
-    int              rank = 0;
-};
-
-/// 求解保留列上的 OLS / 岭回归，并给出 (X'X)^-1
-SolveResult solveDesign(const Mat& A, const Vec& b, double ridgeLambda,
-                        const std::vector<char>* forcedDrop = nullptr) {
-    SolveResult r;
-    const int n = static_cast<int>(A.rows());
-
-    greedyRankSelect(A, r.kept, r.dropped, forcedDrop);
-    r.rank = static_cast<int>(r.kept.size());
-    r.beta = Vec::Constant(A.cols(), kNaN);
-    r.resid = Vec::Zero(n);
-    if (r.rank == 0) return r;
-
-    r.Akept.resize(n, r.rank);
-    for (int m = 0; m < r.rank; ++m) r.Akept.col(m) = A.col(r.kept[m]);
-
-    // 常量列（截距）不参与岭惩罚
-    std::vector<char> isConst(r.rank, 0);
-    for (int m = 0; m < r.rank; ++m) {
-        isConst[m] = isConstantColumn(r.Akept.col(m)) ? 1 : 0;
-    }
-
-    const Mat XtX = r.Akept.transpose() * r.Akept;
-    const Vec Xty = r.Akept.transpose() * b;
-
-    Vec betaK;
-    if (ridgeLambda > 0.0) {
-        Mat XtXr = XtX;
-        for (int m = 0; m < r.rank; ++m) {
-            if (!isConst[m]) XtXr(m, m) += ridgeLambda;
-        }
-        Eigen::LDLT<Mat> ldlt(XtXr);
-        betaK = ldlt.solve(Xty);
-        r.XtXinv = ldlt.solve(Mat::Identity(r.rank, r.rank));
-    } else {
-        // 用 QR 求 beta（比正规方程稳），用 LDLT 求 (X'X)^-1
-        Eigen::ColPivHouseholderQR<Mat> qr(r.Akept);
-        betaK = qr.solve(b);
-        Eigen::LDLT<Mat> ldlt(XtX);
-        if (ldlt.info() == Eigen::Success) {
-            r.XtXinv = ldlt.solve(Mat::Identity(r.rank, r.rank));
-        } else {
-            r.XtXinv = XtX.completeOrthogonalDecomposition().pseudoInverse();
-        }
-    }
-
-    r.resid = b - r.Akept * betaK;
-    for (int m = 0; m < r.rank; ++m) r.beta(r.kept[m]) = betaK(m);
-    return r;
-}
-
 // ── 协方差 ──────────────────────────────────────────────────────────────────
 
 /// HAC（Newey-West）三明治协方差
@@ -239,18 +173,9 @@ Mat covCluster(const Mat& A, const Vec& u, const Mat& XtXinv,
 
 // ── 设计矩阵诊断 ────────────────────────────────────────────────────────────
 
-/// 列标准化后的条件数（只做缩放，不改变列空间）
+/// 列标准化后的条件数
 double computeCond(const Mat& A) {
-    if (A.cols() < 2 || A.rows() < 2) return 0.0;
-    Mat S = A;
-    for (int j = 0; j < S.cols(); ++j) {
-        const double nrm = S.col(j).norm();
-        if (nrm > 1e-12) S.col(j) /= nrm;
-    }
-    Eigen::JacobiSVD<Mat> svd(S);
-    const Vec sv = svd.singularValues();
-    const double smin = sv(sv.size() - 1);
-    return smin > 0.0 ? sv(0) / smin : kInf;
+    return mathematics::conditionNumber(A);
 }
 
 /// 方差膨胀因子（与 A 的列对齐；常量列与被剔除列留 0）
@@ -293,44 +218,6 @@ std::vector<double> computeVIF(const Mat& A) {
 }
 
 // ── 统计分布 ────────────────────────────────────────────────────────────────
-
-/// 正则化不完全 Beta 的连分式（Lentz 法，Numerical Recipes betacf）
-double betacf(double a, double b, double x) {
-    const int    kMaxIter = 200;
-    const double kEps     = 3e-16;
-    const double kFpMin   = 1e-300;
-
-    const double qab = a + b;
-    const double qap = a + 1.0;
-    const double qam = a - 1.0;
-    double c = 1.0;
-    double d = 1.0 - qab * x / qap;
-    if (std::abs(d) < kFpMin) d = kFpMin;
-    d = 1.0 / d;
-    double h = d;
-
-    for (int m = 1; m <= kMaxIter; ++m) {
-        const int m2 = 2 * m;
-        double aa = m * (b - m) * x / ((qam + m2) * (a + m2));
-        d = 1.0 + aa * d;
-        if (std::abs(d) < kFpMin) d = kFpMin;
-        c = 1.0 + aa / c;
-        if (std::abs(c) < kFpMin) c = kFpMin;
-        d = 1.0 / d;
-        h *= d * c;
-
-        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
-        d = 1.0 + aa * d;
-        if (std::abs(d) < kFpMin) d = kFpMin;
-        c = 1.0 + aa / c;
-        if (std::abs(c) < kFpMin) c = kFpMin;
-        d = 1.0 / d;
-        const double del = d * c;
-        h *= del;
-        if (std::abs(del - 1.0) < kEps) break;
-    }
-    return h;
-}
 
 // ── 系数序列的均值检验 ──────────────────────────────────────────────────────
 
@@ -392,28 +279,69 @@ MeanTest seriesMeanTest(const std::vector<double>& values, SeType se, int hacLag
 }  // namespace
 
 // ════════════════════════════════════════════════════════════════════════════
+// 求解器
+// ════════════════════════════════════════════════════════════════════════════
+
+/// 求解保留列上的 OLS / 岭回归，并给出 (X'X)^-1
+SolveResult solveDesign(const Mat& A, const Vec& b, double ridgeLambda,
+                        const std::vector<char>* forcedDrop) {
+    SolveResult r;
+    const int n = static_cast<int>(A.rows());
+
+    greedyRankSelect(A, r.kept, r.dropped, forcedDrop);
+    r.rank = static_cast<int>(r.kept.size());
+    r.beta = Vec::Constant(A.cols(), kNaN);
+    r.resid = Vec::Zero(n);
+    if (r.rank == 0) return r;
+
+    r.Akept.resize(n, r.rank);
+    for (int m = 0; m < r.rank; ++m) r.Akept.col(m) = A.col(r.kept[m]);
+
+    // 常量列（截距）不参与岭惩罚
+    std::vector<char> isConst(r.rank, 0);
+    for (int m = 0; m < r.rank; ++m) {
+        isConst[m] = isConstantColumn(r.Akept.col(m)) ? 1 : 0;
+    }
+
+    const Mat XtX = r.Akept.transpose() * r.Akept;
+    const Vec Xty = r.Akept.transpose() * b;
+
+    Vec betaK;
+    if (ridgeLambda > 0.0) {
+        Mat XtXr = XtX;
+        for (int m = 0; m < r.rank; ++m) {
+            if (!isConst[m]) XtXr(m, m) += ridgeLambda;
+        }
+        Eigen::LDLT<Mat> ldlt(XtXr);
+        betaK = ldlt.solve(Xty);
+        r.XtXinv = ldlt.solve(Mat::Identity(r.rank, r.rank));
+    } else {
+        // 用 QR 求 beta（比正规方程稳），用 LDLT 求 (X'X)^-1
+        Eigen::ColPivHouseholderQR<Mat> qr(r.Akept);
+        betaK = qr.solve(b);
+        Eigen::LDLT<Mat> ldlt(XtX);
+        if (ldlt.info() == Eigen::Success) {
+            r.XtXinv = ldlt.solve(Mat::Identity(r.rank, r.rank));
+        } else {
+            r.XtXinv = XtX.completeOrthogonalDecomposition().pseudoInverse();
+        }
+    }
+
+    r.resid = b - r.Akept * betaK;
+    for (int m = 0; m < r.rank; ++m) r.beta(r.kept[m]) = betaK(m);
+    return r;
+}
+
+// ════════════════════════════════════════════════════════════════════════════
 // 工具
 // ════════════════════════════════════════════════════════════════════════════
 
 double regularizedIncompleteBeta(double a, double b, double x) {
-    if (!(a > 0.0) || !(b > 0.0)) return kNaN;
-    if (x <= 0.0) return 0.0;
-    if (x >= 1.0) return 1.0;
-
-    const double lbeta = std::lgamma(a) + std::lgamma(b) - std::lgamma(a + b);
-    const double front = std::exp(a * std::log(x) + b * std::log1p(-x) - lbeta);
-    if (x < (a + 1.0) / (a + b + 2.0)) {
-        return front * betacf(a, b, x) / a;
-    }
-    return 1.0 - std::exp(b * std::log1p(-x) + a * std::log(x) - lbeta) *
-                     betacf(b, a, 1.0 - x) / b;
+    return mathematics::regularizedIncompleteBeta(a, b, x);
 }
 
 double studentTTwoSidedP(double t, double df) {
-    if (!std::isfinite(t) || !(df > 0.0)) return kNaN;
-    if (t == 0.0) return 1.0;
-    const double x = df / (df + t * t);
-    return regularizedIncompleteBeta(df / 2.0, 0.5, x);
+    return mathematics::studentTTwoSidedP(t, df);
 }
 
 std::vector<int> buildGroupCodes(const std::vector<std::string>& labels, int minSize,

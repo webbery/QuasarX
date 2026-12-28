@@ -16,6 +16,11 @@ time_t FromTick(const String& str);
 bool IsYmdDate(const String& str);
 
 /**
+ * 紧凑日期 "YYYYMMDD" 转 ISO "YYYY-MM-DD"；格式不对时原样返回
+ */
+String CompactToIso(const String& str);
+
+/**
  * 按壁钟分量解析 "YYYY-MM-DD[ HH:MM:SS]" 为 epoch 微秒（naive，无时区转换）。
  * 与 DuckDB VARCHAR→TIMESTAMP 解析语义一致；FromStr 的 mktime 会引入本地时区偏移
  */

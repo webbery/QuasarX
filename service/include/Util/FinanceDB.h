@@ -1,6 +1,7 @@
 #pragma once
 #include "std_header.h"
 #include "Util/DuckDBBaseT.h"
+#include "Util/data.h"
 #include "Util/system.h"
 #include "json.hpp"
 #include <algorithm>
@@ -44,6 +45,22 @@ public:
                          const String& start_date = "",
                          const String& end_date = "",
                          int limit = 500);
+
+    /// 两融明细行（原始）
+    struct MarginDailyRow {
+        String _statDate;
+        symbol_t _symbol{};
+        double _rzBalance = 0;
+        double _rzBuy = 0;
+        double _rzRepay = 0;
+        double _rqBalance = 0;
+        double _totalBalance = 0;
+    };
+
+    /// 按日期区间读取两融明细（原始行）
+    bool queryMarginDailyRange(const String& start_date,
+                               const String& end_date,
+                               Vector<MarginDailyRow>& out);
 
     Vector<String> listTables();
 
@@ -107,25 +124,46 @@ public:
     nlohmann::json queryAllDividends(int limit, int offset);
 
     // === 宏观数据相关 ===
-    
-    /// 导入宏观数据（从 JSON 格式）
-    int importMacroJson(const String& country, 
+    //
+    // 序列目录（MacroSeriesDef / MacroSeriesId / MacroSource / MacroUnit）
+    // 与静态工具函数在 Util/data.h 里，发布滞后等口径只有那一处。
+
+    /// 从 CSV 导入宏观数据（service 的标准入库路径）
+    ///
+    /// CSV 列：series_id,stat_date,value（首行表头）。
+    /// series_id 为空的行按「单序列指标」处理；可得日由目录口径算出。
+    /// 返回真正写入成功的行数；失败行剔除并记日志（不再静默吞错）。
+    int importMacroCsv(const String& csv_path,
+                       const String& country,
+                       const String& indicator);
+
+    /// 从 JSON 导入宏观数据（在线抓取路径）
+    ///
+    /// data 格式：{"data":[{"date":"2026-10-08","value":5.6,"series_id":"DGS10"}, ...]}
+    /// 同一份 JSON 可以混多个 series_id，按行分流到各自的 series_key。
+    /// 返回真正写入成功的行数。
+    int importMacroJson(const String& country,
                         const String& indicator,
                         const nlohmann::json& data);
-    
-    /// 查询宏观数据
+
+    /// 查询宏观数据（series_id 为空表示返回该 country+indicator 下所有序列）
     nlohmann::json queryMacro(const String& country,
                               const String& indicator,
                               const String& start_date = "",
                               const String& end_date = "",
-                              int limit = 500);
-    
-    /// 列出所有宏观数据（按 country + indicator 分组）
+                              int limit = 500,
+                              const String& series_id = "");
+
+    /// 按可得日做 asof backward 取一条（防前视的读取入口）
+    /// series_key 形如 "usa/treasury_yield/DGS10"；返回 {"found":bool, ...}
+    nlohmann::json queryMacroAsOf(const String& series_key, const String& datetime);
+
+    /// 列出所有宏观数据（按 country + indicator + series 分组）
     nlohmann::json listMacroData();
-    
-    /// 删除宏观数据
+
+    /// 删除宏观数据（country + indicator 下的全部序列）
     bool deleteMacroData(const String& country, const String& indicator);
-    
+
     /// 获取宏观数据的最新更新时间
     nlohmann::json queryMacroMetadata(const String& country, const String& indicator);
 
@@ -186,8 +224,11 @@ private:
     void ensureTable(const String& category);
     void ensureDividendTable();
     void ensureMacroTable();
-    void ensureMacroMetadataTable();
     void ensureMarginStockTable();
+
+    /// 批量写入观测值（临时表 + 一次性 upsert）
+    int writeMacroObservations(const Vector<MacroObservation>& observations,
+                               const Vector<MacroSeriesInfo>& series_meta);
 
 public:
     ~FinanceDB();

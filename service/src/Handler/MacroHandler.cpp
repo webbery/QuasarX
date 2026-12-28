@@ -1,5 +1,6 @@
 #include "Handler/MacroHandler.h"
 #include "Util/FinanceDB.h"
+#include "Util/data.h"
 #include "Util/log.h"
 #include "Util/system.h"
 #include "server.h"
@@ -22,14 +23,6 @@ const Set<String> MacroHandler::VALID_INDICATORS = {
 
 const Set<String> MacroHandler::VALID_COUNTRIES = {
     "china", "usa", "global"
-};
-
-// === FRED 指标 → series ID 映射 ===
-const Map<String, std::vector<String>> MacroHandler::FRED_INDICATOR_MAP = {
-    {"sofr",            {"SOFR"}},
-    {"treasury_yield",  {"DGS2", "DGS5", "DGS10", "DGS30"}},
-    {"treasury_spread", {"T10Y2Y", "T10Y3M"}},
-    {"fx_rate",         {"DEXCHUS", "DEXUSEU", "DEXJPUS", "DEXHKUS", "DEXUSUK", "DEXUSAL", "DEXUSCA"}},
 };
 
 // === FRED 指标 → 显示名称 ===
@@ -158,15 +151,23 @@ bool MacroHandler::FetchFromPython(const String& country, const String& indicato
 // ============================================================
 
 bool MacroHandler::IsFredIndicator(const String& indicator) const {
-    return FRED_INDICATOR_MAP.find(indicator) != FRED_INDICATOR_MAP.end();
+    // 序列清单取自宏观序列目录（Util/data.h），与入库口径同一份
+    for (const auto& def : macroSeriesCatalog()) {
+        if (indicator == def._indicator && def._source == MacroSource::FRED) {
+            return true;
+        }
+    }
+    return false;
 }
 
 std::vector<String> MacroHandler::GetFredSeriesIds(const String& indicator) const {
-    auto it = FRED_INDICATOR_MAP.find(indicator);
-    if (it != FRED_INDICATOR_MAP.end()) {
-        return it->second;
+    std::vector<String> ids;
+    for (const auto& def : macroSeriesCatalog()) {
+        if (indicator == def._indicator && def._source == MacroSource::FRED) {
+            ids.emplace_back(def._seriesId);
+        }
     }
-    return {};
+    return ids;
 }
 
 bool MacroHandler::FetchFromFred(const String& indicator,

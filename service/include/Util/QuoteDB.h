@@ -9,7 +9,8 @@ struct QuoteBar {
     std::string datetime;     // "2026-07-03 09:35:00"
     double open = 0, close = 0, high = 0, low = 0;
     int64_t volume = 0;
-    double turnover = 0;
+    double amount = 0;
+    double turnover_rate = 0;
     uint8_t ext = 0;
     double adj_open = 0, adj_close = 0, adj_high = 0, adj_low = 0;
 };
@@ -77,6 +78,12 @@ public:
     };
     int updateAdjPrices(const std::string& table, int64_t encoded_symbol,
                         const std::vector<AdjPriceUpdate>& updates);
+
+    /// 批量读取多个标的的日线（按 symbol, datetime 升序）
+    std::vector<QuoteBar> querySymbols(const std::string& table,
+                                       const std::vector<symbol_t>& symbols,
+                                       const std::string& start_time = "",
+                                       const std::string& end_time = "");
 
 private:
     friend class DuckDBBaseT<QuoteDB>;

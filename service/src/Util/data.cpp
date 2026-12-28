@@ -4,17 +4,19 @@
 #include "Util/PythonRunner.h"
 #include "Util/datetime.h"
 #include "Util/log.h"
+#include "Util/string_algorithm.h"
 #include "Util/system.h"
+#include "Data/DownloadBase.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <spdlog/spdlog.h>
 
 // === FillMethod 解析 ===
-
 FillMethod parseFillMethod(const String& str) {
     if (str == "forward" || str == "ffill") return FillMethod::ForwardFill;
     if (str == "backward" || str == "bfill") return FillMethod::BackwardFill;
@@ -68,6 +70,153 @@ String toString(BarFreq freq) {
     return "unknown";
 }
 
+// === 宏观序列目录 ===
+
+// 落库文本（与枚举一一对应）
+static const char* const MACRO_SOURCE_TEXT[] = {"", "FRED", "Akshare"};
+static const char* const MACRO_UNIT_TEXT[] = {"", "Percent", "Currency", "Amount", "Index", "Ratio"};
+
+const char* macroSourceText(MacroSource source) {
+    auto idx = static_cast<size_t>(source);
+    return idx < sizeof(MACRO_SOURCE_TEXT) / sizeof(MACRO_SOURCE_TEXT[0])
+               ? MACRO_SOURCE_TEXT[idx] : "";
+}
+
+const char* macroUnitText(MacroUnit unit) {
+    auto idx = static_cast<size_t>(unit);
+    return idx < sizeof(MACRO_UNIT_TEXT) / sizeof(MACRO_UNIT_TEXT[0])
+               ? MACRO_UNIT_TEXT[idx] : "";
+}
+
+// 序列目录：频率 / 单位 / 来源 / 发布滞后的唯一事实来源
+//
+// 滞后的口径依据：
+//   M2      月末余额，10 月中旬才公布 8 月数 → 2 个月
+//   月度指标 次月中旬公布上月数 → 1 个月
+//   日频指标 当日可得 → 0
+//   LPR     每月 20 日公布当月利率（按日定价）→ 日频、0
+static const Vector<MacroSeriesDef> MACRO_SERIES_CATALOG = {
+    // === 美国 · FRED（日频）===
+    {MacroSeriesId::SOFR,     "usa", "sofr",           "SOFR",     "SOFR 担保隔夜融资利率",      MacroSource::FRED, MacroUnit::Percent,  BarFreq::Day,   0},
+    {MacroSeriesId::DGS2,     "usa", "treasury_yield", "DGS2",     "2年期美国国债收益率",        MacroSource::FRED, MacroUnit::Percent,  BarFreq::Day,   0},
+    {MacroSeriesId::DGS5,     "usa", "treasury_yield", "DGS5",     "5年期美国国债收益率",        MacroSource::FRED, MacroUnit::Percent,  BarFreq::Day,   0},
+    {MacroSeriesId::DGS10,    "usa", "treasury_yield", "DGS10",    "10年期美国国债收益率",       MacroSource::FRED, MacroUnit::Percent,  BarFreq::Day,   0},
+    {MacroSeriesId::DGS30,    "usa", "treasury_yield", "DGS30",    "30年期美国国债收益率",       MacroSource::FRED, MacroUnit::Percent,  BarFreq::Day,   0},
+    {MacroSeriesId::T10Y2Y,   "usa", "treasury_spread", "T10Y2Y",  "10年期-2年期国债利差",       MacroSource::FRED, MacroUnit::Percent,  BarFreq::Day,   0},
+    {MacroSeriesId::T10Y3M,   "usa", "treasury_spread", "T10Y3M",  "10年期-3个月国债利差",       MacroSource::FRED, MacroUnit::Percent,  BarFreq::Day,   0},
+    {MacroSeriesId::DEXCHUS,  "usa", "fx_rate",        "DEXCHUS",  "美元兑人民币",               MacroSource::FRED, MacroUnit::Currency, BarFreq::Day,   0},
+    {MacroSeriesId::DEXUSEU,  "usa", "fx_rate",        "DEXUSEU",  "美元兑欧元",                 MacroSource::FRED, MacroUnit::Currency, BarFreq::Day,   0},
+    {MacroSeriesId::DEXJPUS,  "usa", "fx_rate",        "DEXJPUS",  "美元兑日元",                 MacroSource::FRED, MacroUnit::Currency, BarFreq::Day,   0},
+    {MacroSeriesId::DEXHKUS,  "usa", "fx_rate",        "DEXHKUS",  "美元兑港元",                 MacroSource::FRED, MacroUnit::Currency, BarFreq::Day,   0},
+    {MacroSeriesId::DEXUSUK,  "usa", "fx_rate",        "DEXUSUK",  "美元兑英镑",                 MacroSource::FRED, MacroUnit::Currency, BarFreq::Day,   0},
+    {MacroSeriesId::DEXUSAL,  "usa", "fx_rate",        "DEXUSAL",  "美元兑澳元",                 MacroSource::FRED, MacroUnit::Currency, BarFreq::Day,   0},
+    {MacroSeriesId::DEXUSCA,  "usa", "fx_rate",        "DEXUSCA",  "美元兑加元",                 MacroSource::FRED, MacroUnit::Currency, BarFreq::Day,   0},
+    // === 美国 · akshare（月度）===
+    {MacroSeriesId::None, "usa", "cpi",               "", "美国消费者物价指数(CPI)",   MacroSource::Akshare, MacroUnit::Index,    BarFreq::Month, 1},
+    {MacroSeriesId::None, "usa", "unemployment",      "", "美国失业率",                MacroSource::Akshare, MacroUnit::Percent,  BarFreq::Month, 1},
+    {MacroSeriesId::None, "usa", "nonfarm",           "", "美国非农就业人数",          MacroSource::Akshare, MacroUnit::Amount,   BarFreq::Month, 1},
+    {MacroSeriesId::None, "usa", "gdp",               "", "美国国内生产总值(GDP)",      MacroSource::Akshare, MacroUnit::Amount,   BarFreq::Month, 1},
+    {MacroSeriesId::None, "usa", "interest_rate",     "", "美国联邦基金利率",          MacroSource::Akshare, MacroUnit::Percent,  BarFreq::Month, 1},
+    {MacroSeriesId::None, "usa", "consumer_confidence","", "美国消费者信心指数",        MacroSource::Akshare, MacroUnit::Index,    BarFreq::Month, 1},
+    {MacroSeriesId::None, "usa", "housing_starts",    "", "美国新屋开工总数",          MacroSource::Akshare, MacroUnit::Amount,   BarFreq::Month, 1},
+    // === 中国 · akshare ===
+    // M2 月末余额，10 月中旬才公布 8 月数 → 滞后 2 个月
+    {MacroSeriesId::None, "china", "m2",                    "", "中国广义货币供应(M2)",        MacroSource::Akshare, MacroUnit::Amount,   BarFreq::Month, 2},
+    {MacroSeriesId::None, "china", "cpi",                   "", "中国居民消费价格指数(CPI)",  MacroSource::Akshare, MacroUnit::Index,    BarFreq::Month, 1},
+    {MacroSeriesId::None, "china", "ppi",                   "", "中国工业生产者出厂价格指数(PPI)", MacroSource::Akshare, MacroUnit::Index,  BarFreq::Month, 1},
+    {MacroSeriesId::None, "china", "gdp",                   "", "中国国内生产总值(GDP)",       MacroSource::Akshare, MacroUnit::Amount,   BarFreq::Month, 2},
+    {MacroSeriesId::None, "china", "pmi",                   "", "中国采购经理人指数(PMI)",     MacroSource::Akshare, MacroUnit::Index,    BarFreq::Month, 1},
+    {MacroSeriesId::None, "china", "social_financing",      "", "中国社会融资规模",           MacroSource::Akshare, MacroUnit::Amount,   BarFreq::Month, 1},
+    {MacroSeriesId::None, "china", "unemployment",          "", "中国城镇调查失业率",         MacroSource::Akshare, MacroUnit::Percent,  BarFreq::Month, 1},
+    {MacroSeriesId::None, "china", "trade",                 "", "中国进出口贸易差额",         MacroSource::Akshare, MacroUnit::Amount,   BarFreq::Month, 1},
+    {MacroSeriesId::None, "china", "retail_sales",          "", "中国社会消费品零售总额",     MacroSource::Akshare, MacroUnit::Percent,  BarFreq::Month, 1},
+    {MacroSeriesId::None, "china", "industrial_production", "", "中国工业增加值同比",         MacroSource::Akshare, MacroUnit::Percent,  BarFreq::Month, 1},
+    {MacroSeriesId::None, "china", "fixed_asset_investment","", "中国固定资产投资",           MacroSource::Akshare, MacroUnit::Percent,  BarFreq::Month, 1},
+    // LPR 每月 20 日公布当月利率，按日定价 → 日频、无滞后
+    {MacroSeriesId::None, "china", "interest_rate",        "", "中国贷款市场报价利率(LPR)",   MacroSource::Akshare, MacroUnit::Percent,  BarFreq::Day,   0},
+};
+
+const Vector<MacroSeriesDef>& macroSeriesCatalog() {
+    return MACRO_SERIES_CATALOG;
+}
+
+const MacroSeriesDef* findMacroSeriesDef(const String& country,
+                                         const String& indicator,
+                                         const String& series_id) {
+    const MacroSeriesDef* sole = nullptr;
+    int sole_count = 0;
+    for (const auto& def : MACRO_SERIES_CATALOG) {
+        if (country != def._country || indicator != def._indicator) continue;
+        if (!series_id.empty()) {
+            if (series_id == def._seriesId) return &def;
+            continue;
+        }
+        // series_id 为空：优先匹配目录里 series_id 也为空的那条（单序列指标）
+        if (def._seriesId[0] == '\0') return &def;
+        sole = &def;
+        sole_count++;
+    }
+    // 源数据没带 series_id，且该指标在目录里只有一条 → 用它（如 usa/sofr → SOFR）
+    if (series_id.empty() && sole_count == 1) return sole;
+    return nullptr;
+}
+
+String macroSeriesKey(const String& country,
+                      const String& indicator,
+                      const String& series_id) {
+    if (!series_id.empty()) {
+        return fmt::format("{}/{}/{}", country, indicator, series_id);
+    }
+    return fmt::format("{}/{}", country, indicator);
+}
+
+String macroAvailableDate(const String& stat_date, BarFreq freq, int pub_lag_months) {
+    if (freq != BarFreq::Month) {
+        return stat_date;   // 日频：当日可得
+    }
+    int year = 0, month = 0, day = 0;
+    if (sscanf(stat_date.c_str(), "%d-%d-%d", &year, &month, &day) != 3) {
+        return stat_date;
+    }
+    // 月频：统计日所在月的 1 号 + 滞后月数（2026-08-31 + 2 个月 → 2026-10-01）
+    int total = year * 12 + (month - 1) + pub_lag_months;
+    int ny = total / 12;
+    int nm = total % 12 + 1;
+    if (nm <= 0) { nm += 12; ny -= 1; }
+    return fmt::format("{:04d}-{:02d}-01", ny, nm);
+}
+
+bool resolveMacroSeries(const String& country,
+                        const String& indicator,
+                        const String& series_id,
+                        MacroSeriesInfo& out) {
+    const MacroSeriesDef* def = findMacroSeriesDef(country, indicator, series_id);
+    if (!def) {
+        // 目录里没有该指标：按「单序列 + 日频 + 无滞后」兜底
+        out = MacroSeriesInfo();
+        out._country = country;
+        out._indicator = indicator;
+        out._seriesKey = macroSeriesKey(country, indicator, series_id);
+        out._seriesId = series_id;
+        out._name = indicator;
+        out._source = MacroSource::None;
+        out._unit = MacroUnit::None;
+        out._freq = BarFreq::Day;
+        out._pubLagMonths = 0;
+        return false;
+    }
+    out._country = country;
+    out._indicator = indicator;
+    out._seriesKey = macroSeriesKey(country, indicator, def->_seriesId);
+    out._seriesId = def->_seriesId;
+    out._name = def->_name;
+    out._source = def->_source;
+    out._unit = def->_unit;
+    out._freq = def->_freq;
+    out._pubLagMonths = def->_pubLagMonths;
+    return true;
+}
+
 // === ETF 代码判断 ===
 
 /// 根据股票代码字符串判断是否为场内ETF
@@ -118,14 +267,15 @@ static Map<String, Vector<double>> parseCsvFile(
     const String& end_date,
     Vector<String>* out_dates)
 {
-    // CSV 列顺序: datetime,open,close,high,low,volume,turnover
+    // CSV 列顺序: datetime,open,close,high,low,volume,amount,turnover_rate
     Map<String, int> field_col_map;
     field_col_map["open"] = 1;
     field_col_map["close"] = 2;
     field_col_map["high"] = 3;
     field_col_map["low"] = 4;
     field_col_map["volume"] = 5;
-    field_col_map["turnover"] = 6;
+    field_col_map["amount"] = 6;
+    field_col_map["turnover_rate"] = 7;
 
     // 初始化结果 map
     Map<String, Vector<double>> result;
@@ -146,9 +296,9 @@ static Map<String, Vector<double>> parseCsvFile(
 
     while (std::getline(file, line)) {
         std::istringstream iss(line);
-        String tokens[7];
+        String tokens[8];
         int col = 0;
-        while (col < 7 && std::getline(iss, tokens[col], ',')) ++col;
+        while (col < 8 && std::getline(iss, tokens[col], ',')) ++col;
         if (col < 6) continue;
 
         time_t t = FromStr(tokens[0], "%Y-%m-%d");
@@ -164,6 +314,10 @@ static Map<String, Vector<double>> parseCsvFile(
         for (const auto& [f, ci] : field_col_map) {
             auto it = result.find(f);
             if (it != result.end()) {
+                if (ci >= col) {
+                    it->second.push_back(0.0);
+                    continue;
+                }
                 try {
                     it->second.push_back(std::stod(tokens[ci]));
                 } catch (...) {
@@ -276,14 +430,15 @@ static Map<String, Vector<double>> loadCsvData(
         return {};
     }
 
-    // CSV 列顺序: datetime,open,close,high,low,volume,turnover
+    // CSV 列顺序: datetime,open,close,high,low,volume,amount,turnover_rate
     Map<String, int> field_col_map;
     field_col_map["open"] = 1;
     field_col_map["close"] = 2;
     field_col_map["high"] = 3;
     field_col_map["low"] = 4;
     field_col_map["volume"] = 5;
-    field_col_map["turnover"] = 6;
+    field_col_map["amount"] = 6;
+    field_col_map["turnover_rate"] = 7;
 
     // 初始化结果 map
     Map<String, Vector<double>> result;
@@ -304,9 +459,9 @@ static Map<String, Vector<double>> loadCsvData(
 
     while (std::getline(file, line)) {
         std::istringstream iss(line);
-        String tokens[7];
+        String tokens[8];
         int col = 0;
-        while (col < 7 && std::getline(iss, tokens[col], ',')) ++col;
+        while (col < 8 && std::getline(iss, tokens[col], ',')) ++col;
         if (col < 6) continue;
 
         time_t t = FromStr(tokens[0], "%Y-%m-%d");
@@ -320,6 +475,10 @@ static Map<String, Vector<double>> loadCsvData(
         for (const auto& [f, ci] : field_col_map) {
             auto it = result.find(f);
             if (it != result.end()) {
+                if (ci >= col) {
+                    it->second.push_back(0.0);
+                    continue;
+                }
                 try {
                     it->second.push_back(std::stod(tokens[ci]));
                 } catch (...) {
@@ -726,7 +885,7 @@ ResampledData ResampleToFrequency(
     }
 
     // 字段聚合规则
-    // open: 第一条, high: max, low: min, close: 最后一条, volume/turnover: sum
+    // open: 第一条, high: max, low: min, close: 最后一条, volume/amount: sum
     for (const auto& [date_key, indices] : date_groups) {
         result.dates.push_back(date_key);
 
@@ -747,7 +906,7 @@ ResampledData ResampleToFrequency(
                 for (size_t idx : indices) val = std::min(val, values[idx]);
             } else if (field == "close") {
                 val = values[indices.back()];
-            } else if (field == "volume" || field == "turnover") {
+            } else if (field == "volume" || field == "amount") {
                 val = 0.0;
                 for (size_t idx : indices) val += values[idx];
             } else {
@@ -853,8 +1012,10 @@ Map<String, Vector<double>> LoadHistoryDataWithFreq(
                     val = (adj == AdjType::HFQ && bar.adj_low > 0) ? bar.adj_low : bar.low;
                 } else if (lower_f == "volume") {
                     val = static_cast<double>(bar.volume);
-                } else if (lower_f == "turnover") {
-                    val = bar.turnover;
+                } else if (lower_f == "amount") {
+                    val = bar.amount;
+                } else if (lower_f == "turnover_rate") {
+                    val = bar.turnover_rate;
                 }
 
                 auto it = result.find(lower_f);
@@ -1079,9 +1240,9 @@ bool LoadRecentBars(const symbol_t& sym, RecentBars& out) {
         if (b.close > 0 && b.adj_close > 0) {
             factors.push_back(b.adj_close / b.close);
         }
-        // 成交量口径基准只取有成交的 bar（停牌 bar 的 volume/turnover 都是 0）
-        if (b.close > 0 && b.volume > 0 && b.turnover > 0) {
-            turnRatios.push_back(b.turnover / (static_cast<double>(b.volume) * b.close));
+        // 成交量口径基准只取有成交的 bar（停牌 bar 的 volume/amount 都是 0）
+        if (b.close > 0 && b.volume > 0 && b.amount > 0) {
+            turnRatios.push_back(b.amount / (static_cast<double>(b.volume) * b.close));
         }
     }
     if (factors.empty()) {
@@ -1102,4 +1263,95 @@ bool LoadRecentBars(const symbol_t& sym, RecentBars& out) {
     out._factorMedian = medianOf(factors);
     out._turnRatio = turnRatios.empty() ? 0.0 : medianOf(turnRatios);
     return true;
+}
+
+// === 宏观序列加载 ===
+
+bool LoadMacroSeries(const String& db_path, const String& country,
+                     const String& indicator, const String& series_id,
+                     Vector<MacroPoint>& out, String* err) {
+    out.clear();
+    const String key = macroSeriesKey(country, indicator, series_id);
+    FinanceDB::ScopedConnection conn(db_path + "/finance/finance.db");
+    if (!conn.valid()) {
+        if (err) *err = "cannot open finance.db";
+        return false;
+    }
+    const String sql =
+        "SELECT CAST(available_date AS VARCHAR), value FROM macro_data "
+        "WHERE series_key = '" + escapeSqlLiteral(key) + "' ORDER BY available_date";
+    duckdb_result res;
+    if (duckdb_query(conn.conn(), sql.c_str(), &res) != DuckDBSuccess) {
+        duckdb_destroy_result(&res);
+        if (err) *err = "macro query failed: " + key;
+        return false;
+    }
+    const idx_t rows = duckdb_row_count(&res);
+    for (idx_t i = 0; i < rows; ++i) {
+        char* av = duckdb_value_varchar(&res, 0, i);
+        MacroPoint p;
+        p._avail = av ? String(av, std::min<size_t>(std::strlen(av), 10)) : "";
+        p._value = duckdb_value_double(&res, 1, i);
+        if (av) duckdb_free(av);
+        out.push_back(std::move(p));
+    }
+    duckdb_destroy_result(&res);
+    return !out.empty();
+}
+
+bool LoadM2Yoy(const String& db_path, Vector<MacroPoint>& out, String* err) {
+    out.clear();
+    FinanceDB::ScopedConnection conn(db_path + "/finance/finance.db");
+    if (!conn.valid()) {
+        if (err) *err = "cannot open finance.db";
+        return false;
+    }
+    const String sql =
+        "SELECT CAST(stat_date AS VARCHAR), CAST(available_date AS VARCHAR), value "
+        "FROM macro_data WHERE series_key = 'china/m2' ORDER BY stat_date";
+    duckdb_result res;
+    if (duckdb_query(conn.conn(), sql.c_str(), &res) != DuckDBSuccess) {
+        duckdb_destroy_result(&res);
+        if (err) *err = "macro query failed: china/m2";
+        return false;
+    }
+    const idx_t rows = duckdb_row_count(&res);
+    struct Row {
+        String _stat;
+        String _avail;
+        double _value = 0.0;
+    };
+    Vector<Row> buf;
+    Map<String, double> byMonth;
+    for (idx_t i = 0; i < rows; ++i) {
+        char* st = duckdb_value_varchar(&res, 0, i);
+        char* av = duckdb_value_varchar(&res, 1, i);
+        Row r;
+        r._stat = st ? String(st, std::min<size_t>(std::strlen(st), 10)) : "";
+        r._avail = av ? String(av, std::min<size_t>(std::strlen(av), 10)) : "";
+        r._value = duckdb_value_double(&res, 2, i);
+        if (st) duckdb_free(st);
+        if (av) duckdb_free(av);
+        if (r._stat.size() >= 7) byMonth[r._stat.substr(0, 7)] = r._value;
+        buf.push_back(std::move(r));
+    }
+    duckdb_destroy_result(&res);
+
+    for (const Row& r : buf) {
+        if (r._stat.size() < 7) continue;
+        const int year = std::stoi(r._stat.substr(0, 4));
+        const int month = std::stoi(r._stat.substr(5, 2));
+        char key[16];
+        std::snprintf(key, sizeof(key), "%04d-%02d", year - 1, month);
+        auto it = byMonth.find(key);
+        if (it == byMonth.end() || !(it->second > 0.0)) continue;
+        MacroPoint p;
+        p._avail = r._avail;
+        p._value = r._value / it->second - 1.0;
+        out.push_back(std::move(p));
+    }
+    std::sort(out.begin(), out.end(), [](const MacroPoint& a, const MacroPoint& b) {
+        return a._avail < b._avail;
+    });
+    return !out.empty();
 }

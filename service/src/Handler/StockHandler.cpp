@@ -100,7 +100,7 @@ void StockHistoryHandler::get(const httplib::Request& req, httplib::Response& re
 
     Vector<String> dates;
     auto data = LoadHistoryDataWithFreq(sym,
-        {"open", "close", "high", "low", "volume", "turnover"},
+        {"open", "close", "high", "low", "volume", "amount", "turnover_rate"},
         start_date, end_date, freq, adj, &dates);
 
     // HFQ 模式下额外获取原始收盘价，用于前端对比复权数据
@@ -131,7 +131,8 @@ void StockHistoryHandler::get(const httplib::Request& req, httplib::Response& re
       row["high"]    = (i < data["high"].size())     ? data["high"][i]    : 0.0;
       row["low"]     = (i < data["low"].size())      ? data["low"][i]     : 0.0;
       row["volume"]  = (i < data["volume"].size())   ? data["volume"][i]  : 0.0;
-      row["turnover"] = (i < data["turnover"].size()) ? data["turnover"][i] : 0.0;
+      row["amount"] = (i < data["amount"].size()) ? data["amount"][i] : 0.0;
+      row["turnover_rate"] = (i < data["turnover_rate"].size()) ? data["turnover_rate"][i] : 0.0;
       if (i < raw_close.size()) {
         row["raw_close"] = raw_close[i];
       }
@@ -165,7 +166,7 @@ void StockDetailHandler::get(const httplib::Request& req, httplib::Response& res
   jsn["lower"] = quote._lower;
   jsn["price"] = quote._close;
   jsn["volume"] = quote._volume;
-  jsn["turnover"] = quote._turnover;
+  jsn["amount"] = quote._turnover;
   res.status = 200;
   res.set_content(jsn.dump(), "application/json");
 }

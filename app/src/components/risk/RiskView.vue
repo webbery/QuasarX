@@ -28,6 +28,7 @@ import axios from 'axios'
 import type { MarketType, StrategyRiskItem, MarketRiskData } from './types/risk'
 import { assessHealth } from './hooks/useHealthAssess'
 import { useSystemicFactor } from './hooks/useSystemicFactor'
+import { useSentimentIndex } from './hooks/useSentimentIndex'
 import MarketRiskOverview from './MarketRiskOverview.vue'
 import StrategyRiskList from './StrategyRiskList.vue'
 import GlobalRiskConfig from './GlobalRiskConfig.vue'
@@ -57,15 +58,28 @@ const {
   error: systemicError,
 } = useSystemicFactor()
 
+// 市场情绪指数：/market/sentiment 给出的 0-100 读数
+const {
+  snapshot: sentimentSnapshot,
+  status: sentimentStatus,
+  error: sentimentError,
+} = useSentimentIndex()
+
 // ρ 口径只覆盖上证综指成分股，涨跌家数也只在该市场下展示
 const displayData = computed<MarketRiskData>(() => {
   const base = marketData.value
   const point = selectedMarket.value === 'astock' ? systemicSnapshot.value?.latest : undefined
+  const sentiment = sentimentSnapshot.value
   return {
     ...base,
     marketType: selectedMarket.value,
     advanceCount: point?.up ?? 0,
     declineCount: point?.down ?? 0,
+    sentimentIndex: sentiment?.latest.index ?? 0,
+    sentimentLabel: sentiment?.label ?? '',
+    sentiment,
+    sentimentStatus: sentimentStatus.value,
+    sentimentError: sentimentError.value,
     systemic: systemicSnapshot.value,
     systemicStatus: systemicStatus.value,
     systemicError: systemicError.value,

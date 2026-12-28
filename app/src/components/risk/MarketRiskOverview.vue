@@ -77,11 +77,21 @@
       <div class="risk-card">
         <div class="card-icon"><i class="fas fa-brain"></i></div>
         <div class="card-label">市场情绪</div>
-        <div class="card-value">{{ props.data.sentimentIndex }}</div>
-        <div class="card-sub">{{ props.data.sentimentLabel }}</div>
-        <div class="sentiment-bar">
-          <div class="sentiment-fill" :style="{ width: props.data.sentimentIndex + '%' }"></div>
+        <template v-if="sentiment">
+          <div class="card-value">{{ sentiment.latest.index.toFixed(1) }}</div>
+          <div class="card-sub" :style="{ color: sentimentTone }">
+            {{ sentiment.label }}
+            <span v-if="sentiment.latest.date" class="sub-date">· {{ sentiment.latest.date }}</span>
+          </div>
+          <div class="sentiment-bar">
+            <div class="sentiment-fill" :style="{ width: sentiment.latest.index + '%' }"></div>
+          </div>
+        </template>
+        <div v-else-if="sentimentStatus === 'error'" class="sentiment-note error">{{ sentimentError }}</div>
+        <div v-else class="sentiment-note">
+          <i class="fas fa-spinner fa-spin"></i> {{ sentimentStatus === 'loading' ? '构建情绪面板…' : '计算中…' }}
         </div>
+        <div v-if="!isAstock" class="systemic-note">该口径仅覆盖上证综指成分股</div>
       </div>
     </div>
   </div>
@@ -92,6 +102,7 @@ import { computed, onMounted, onBeforeUnmount } from 'vue'
 import { useQuoteStore } from '@/stores/quoteStore'
 import type { MarketType, MarketRiskData } from './types/risk'
 import { rhoToLevel, levelToColor, levelToLabel, contrastText, RISK_SCALE_GRADIENT } from './utils/riskColor'
+import { sentimentColor } from './utils/sentimentLabel'
 
 const props = defineProps<{
   marketType: MarketType
@@ -125,6 +136,14 @@ const rhoLabel = computed(() => levelToLabel(rhoLevel.value))
 const rhoLevelPct = computed(() => `${(rhoLevel.value * 100).toFixed(1)}%`)
 const percentile1y = computed(() => systemic.value?.percentile1y ?? 0)
 const latestDate = computed(() => systemic.value?.latest.date ?? '')
+
+// 市场情绪指数
+const sentiment = computed(() => props.data.sentiment ?? null)
+const sentimentStatus = computed(() => props.data.sentimentStatus ?? 'idle')
+const sentimentError = computed(() => props.data.sentimentError || '')
+const sentimentTone = computed(() =>
+  sentiment.value ? sentimentColor(sentiment.value.latest.index) : '',
+)
 
 // 沪深300指数实时价格 — 从 quoteStore 订阅，用于 IV Index 计算
 const quoteStore = useQuoteStore()
@@ -257,6 +276,17 @@ onBeforeUnmount(() => {
       background: linear-gradient(90deg, var(--secondary) 0%, var(--accent) 50%, #ff5252 100%);
       transition: width 0.5s ease;
     }
+  }
+
+  .sentiment-note {
+    margin-top: 12px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .sentiment-note.error {
+    color: #ff8a80;
+    word-break: break-all;
   }
 
   /* 系统性相关 ρ */

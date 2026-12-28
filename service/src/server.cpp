@@ -90,6 +90,7 @@
 #include "Handler/StrategyRiskHandler.h"
 #include "Handler/ShiborHandler.h"
 #include "Handler/MacroHandler.h"
+#include "Handler/SentimentHandler.h"
 #include "Handler/HMMHandler.h"
 #include "Util/ThreadPool.h"
 #if defined(_DEBUG) || defined(ENABLE_SIMULATE_BAR)
@@ -212,6 +213,7 @@ _svr.Delete(API_VERSION api_name, [this](const httplib::Request & req, httplib::
 #define API_SECTOR_FLOW     "/stocks/sector/flow"
 #define API_SECTOR_QUOTE    "/stocks/sector/quote"
 #define API_SHIBOR          "/market/shibor"
+#define API_SENTIMENT       "/market/sentiment"
 #define API_TRADE_ORDER     "/trade/order"
 #define API_TRADE_HISTORY   "/trade/history"
 #define API_TRADE_DECISIONS "/trade/decisions"
@@ -446,6 +448,7 @@ void Server::Regist() {
     REGIST_GET(API_SECTOR_QUOTE);
     REGIST_GET(API_SHIBOR);
     REGIST_GET(API_MACRO);
+    REGIST_GET(API_SENTIMENT);
     REGIST_GET(API_TRADE_ORDER);
     REGIST_GET(API_TRADE_DECISIONS);
     REGIST_PUT(API_TRADE_DECISIONS);
@@ -473,6 +476,7 @@ void Server::Regist() {
     REGIST_POST(API_MARGIN);
     REGIST_GET(API_MARGIN);
     REGIST_DEL(API_MARGIN);
+    REGIST_POST(API_SENTIMENT);
     REGIST_POST(API_OPTION_DATA);
     REGIST_GET(API_OPTION_DATA);
     REGIST_DEL(API_OPTION_DATA);
@@ -1332,7 +1336,6 @@ void Server::Schedules(time_t t) {
                 String output;
                 bool ok = RunCommand(cmd, output);
 
-                // 下载失败就不导入。此前"无论下载是否成功都尝试导入已有文件"，
                 // 会把目录里遗留的旧 CSV（还包含池外标的）写进 dividend 表，
                 // 随后的复权重算按这些错误事件算因子，原始价被放大成
                 // 累计复权倍数，行情特征随之失真。
@@ -1564,7 +1567,7 @@ void ExportSystemicDailyCsv(const String& dbPath, const Vector<symbol_t>& symbol
             continue;
         }
         ofs.precision(15);
-        ofs << "datetime,open,close,high,low,volume,turnover\n";
+        ofs << "datetime,open,close,high,low,volume,amount,turnover_rate\n";
         for (const auto& bar : bars) {
             String dt = bar.datetime.size() >= 10 ? bar.datetime.substr(0, 10) : bar.datetime;
             if (dt.empty()) continue;
@@ -1573,7 +1576,7 @@ void ExportSystemicDailyCsv(const String& dbPath, const Vector<symbol_t>& symbol
             const double h = bar.adj_high > 0 ? bar.adj_high : bar.high;
             const double l = bar.adj_low > 0 ? bar.adj_low : bar.low;
             ofs << dt << ',' << o << ',' << c << ',' << h << ',' << l << ','
-                << bar.volume << ',' << bar.turnover << '\n';
+                << bar.volume << ',' << bar.amount << ',' << bar.turnover_rate << '\n';
         }
         ofs.close();
         if (!ofs) {
@@ -2116,6 +2119,72 @@ void Server::RunMarginRefresh(const String& targetDay) {
     }
 }
 
+void Server::RunMacroRefresh(const String& targetDay) {
+    String dbPath = _config->GetDatabasePath();
+    String interpreter = PythonEnv::fromConfig(_config->GetRawConfig()).resolve("");
+    String macroDir = dbPath + "/macro";
+    String csvDir = macroDir + "/csv";
+
+    String output;
+    Vector<String> args;
+    args.push_back("--data-dir");
+    args.push_back(macroDir);
+    args.push_back("--csv-dir");
+    args.push_back(csvDir);
+    if (!DownloadBase::RunScript(interpreter, "export_macro_csv.py", args, output)) {
+        ScopedSocket sse = OpenSseSocket();
+        WARN("[DataRefresh] 宏观 CSV 导出失败: {}", output.substr(0, 300));
+        SendSSE(sse.get(), "schedule_error", {
+            {"task", "export_macro_csv.py"},
+            {"message", "宏观 CSV 导出失败，下一轮会重试"},
+            {"date", targetDay}
+        });
+        return;
+    }
+
+    auto& financeDB = FinanceDB::instance();
+    if (!financeDB.isInitialized() &&
+        !financeDB.init(dbPath + "/finance", "finance.db")) {
+        ScopedSocket sse = OpenSseSocket();
+        WARN("[DataRefresh] 宏观导入失败: FinanceDB 初始化失败");
+        SendSSE(sse.get(), "schedule_error", {
+            {"task", "macro_import"},
+            {"message", "FinanceDB 初始化失败"},
+            {"date", targetDay}
+        });
+        return;
+    }
+
+    int files = 0;
+    int rows = 0;
+    std::error_code ec;
+    for (const auto& countryDir : std::filesystem::directory_iterator(csvDir, ec)) {
+        if (!countryDir.is_directory()) continue;
+        String country = countryDir.path().filename().string();
+        for (const auto& csvFile : std::filesystem::directory_iterator(countryDir.path(), ec)) {
+            if (!csvFile.is_regular_file()) continue;
+            if (csvFile.path().extension() != ".csv") continue;
+            String indicator = csvFile.path().stem().string();
+            int n = financeDB.importMacroCsv(csvFile.path().string(), country, indicator);
+            if (n < 0) {
+                WARN("[DataRefresh] 宏观导入失败: {}/{}", country, indicator);
+            } else {
+                rows += n;
+            }
+            files++;
+        }
+    }
+
+    ScopedSocket sse = OpenSseSocket();
+    _refreshState->MarkDone("macro", targetDay);
+    SendSSE(sse.get(), "macro_refresh", {
+        {"status", "completed"},
+        {"date", targetDay},
+        {"files", std::to_string(files)},
+        {"imported", std::to_string(rows)}
+    });
+}
+
 void Server::RunFundamentalRefresh(const String& targetDay) {
     String dbPath = _config->GetDatabasePath();
     String interpreter = PythonEnv::fromConfig(_config->GetRawConfig()).resolve("");
@@ -2179,6 +2248,10 @@ void Server::RefreshDailyData() {
     if (_refreshState->NeedRefresh("fundamental", target)) {
         DispatchDataJob("fundamental", g_dataJobSeq.fetch_add(1),
                         [this, target]() { RunFundamentalRefresh(target); });
+    }
+    if (_refreshState->NeedRefresh("macro", target)) {
+        DispatchDataJob("macro", g_dataJobSeq.fetch_add(1),
+                        [this, target]() { RunMacroRefresh(target); });
     }
 }
 
@@ -2434,6 +2507,7 @@ void Server::InitHandlers() {
     RegistHandler(API_SECTOR_QUOTE, SectorQuoteHandler);
     RegistHandler(API_SHIBOR, ShiborHandler);
     RegistHandler(API_MACRO, MacroHandler);
+    RegistHandler(API_SENTIMENT, SentimentHandler);
     RegistHandler(API_SERVER_EVENT, ServerEventHandler);
     RegistHandler(API_POSITION, PositionHandler);
     RegistHandler(API_USER_SWITCH, UserSwitchHandler);

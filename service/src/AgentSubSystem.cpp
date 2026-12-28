@@ -2278,11 +2278,11 @@ void FlowSubsystem::StartDaily(const String& strategy, const Set<symbol_t>& symb
                             if (i >= bars.size()) continue;
                             const auto& bar = bars[i];
                             INFO("[BarDump][live] {} {} close={:.4f} adj_close={:.4f} open={:.4f} "
-                                 "high={:.4f} low={:.4f} vol={} turnover={:.2f} vwap={:.4f} adjf={:.6f}",
+                                 "high={:.4f} low={:.4f} vol={} amount={:.2f} vwap={:.4f} adjf={:.6f}",
                                  get_symbol(sym), bar.datetime,
                                  bar.close, bar.adj_close, bar.open, bar.high, bar.low,
-                                 static_cast<long long>(bar.volume), bar.turnover,
-                                 bar.volume > 0 ? bar.turnover / static_cast<double>(bar.volume) : 0.0,
+                                 static_cast<long long>(bar.volume), bar.amount,
+                                 bar.volume > 0 ? bar.amount / static_cast<double>(bar.volume) : 0.0,
                                  bar.close > 0 ? bar.adj_close / bar.close : 0.0);
                         }
                     }
@@ -2301,7 +2301,7 @@ void FlowSubsystem::StartDaily(const String& strategy, const Set<symbol_t>& symb
                         quote._high = bar.high;
                         quote._low = bar.low;
                         quote._volume = bar.volume;
-                        quote._turnover = bar.turnover;
+                        quote._turnover = bar.amount;
                         // 后复权价格
                         quote._adj_open = bar.adj_open > 0 ? bar.adj_open : bar.open;
                         quote._adj_close = bar.adj_close > 0 ? bar.adj_close : bar.close;

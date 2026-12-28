@@ -301,7 +301,7 @@ def generate_csv(symbol, prices, start_date, hfq_path, org_path, daily_sink=None
     生成标准 CSV 格式的价格数据
     同时生成后复权（用于指标计算）和原始价格（用于交易撮合）
 
-    格式：datetime,open,close,high,low,volume,turnover
+    格式：datetime,open,close,high,low,volume,amount
 
     daily_sink: 传入 list 时，逐日追加 {date, close, volume}，供分钟频派生复用，
                 保证同一 symbol 的日线与分钟频落在同一组交易日上。
@@ -315,7 +315,7 @@ def generate_csv(symbol, prices, start_date, hfq_path, org_path, daily_sink=None
     # 后复权数据：在后复权目录中，价格与原始数据相同（测试用例不需要复权调整）
     with open(hfq_path, 'w', newline='') as f:
         writer = csv.writer(f)
-        writer.writerow(['datetime', 'open', 'close', 'high', 'low', 'volume', 'turnover'])
+        writer.writerow(['datetime', 'open', 'close', 'high', 'low', 'volume', 'amount'])
 
         current_date = start_date
         for i, close in enumerate(prices):
@@ -330,10 +330,10 @@ def generate_csv(symbol, prices, start_date, hfq_path, org_path, daily_sink=None
             high = max(open_price, close) * (1 + abs(np.random.normal(0, 0.002)))
             low = min(open_price, close) * (1 - abs(np.random.normal(0, 0.002)))
             volume = int(np.random.uniform(1000000, 5000000))
-            turnover = round(volume * close, 2)
+            amount = round(volume * close, 2)
 
             writer.writerow([date_str, round(open_price, 2), round(close, 2),
-                             round(high, 2), round(low, 2), volume, turnover])
+                             round(high, 2), round(low, 2), volume, amount])
 
             if daily_sink is not None:
                 daily_sink.append({"date": date_str, "close": round(close, 2),
@@ -371,7 +371,7 @@ def generate_intraday_csv(symbol, daily_rows, freq=INTRADAY_FREQ, seed=42):
     prev_close = None
     with open(hfq_path, 'w', newline='') as f:
         writer = csv.writer(f)
-        writer.writerow(['datetime', 'open', 'close', 'high', 'low', 'volume', 'turnover'])
+        writer.writerow(['datetime', 'open', 'close', 'high', 'low', 'volume', 'amount'])
 
         for row in daily_rows:
             day_close, day_volume = row["close"], row["volume"]
@@ -996,7 +996,7 @@ def generate_screen_feature_cache(path, n_days=320, n_symbols=20, seed=42):
 def generate_screen_ohlcv(path, cache_path, seed=43):
     """基于特征缓存的 close 生成配套 OHLCV 宽表（--entry next_open 用）。
 
-    列名 ``<symbol>.open/.high/.low/.close/.volume/.turnover``，与
+    列名 ``<symbol>.open/.high/.low/.close/.volume/.amount/.turnover_rate``，与
     feature_screen.load_ohlcv 的宽表格式一致。开盘价取前一日收盘附近加微小
     跳空，保证涨跌停掩码不会把样本全部过滤掉。
     """
@@ -1018,14 +1018,16 @@ def generate_screen_ohlcv(path, cache_path, seed=43):
         low = np.minimum(op, close) * (
             1.0 - np.abs(rng.normal(scale=0.003, size=len(close))))
         volume = rng.uniform(1e5, 1e6, size=len(close))
-        turnover = rng.uniform(0.5, 5.0, size=len(close))
+        amount = volume * close
+        turnover_rate = rng.uniform(0.5, 5.0, size=len(close))
 
         out[f"{sym}.open"] = op
         out[f"{sym}.high"] = high
         out[f"{sym}.low"] = low
         out[f"{sym}.close"] = close
         out[f"{sym}.volume"] = volume
-        out[f"{sym}.turnover"] = turnover
+        out[f"{sym}.amount"] = amount
+        out[f"{sym}.turnover_rate"] = turnover_rate
 
     pd.DataFrame(out).to_csv(path, index=False)
     return str(path)

@@ -317,16 +317,16 @@ bool Capacity::loadMarketData(
     for (const auto& sym : symbols) {
         String sym_str = get_symbol(sym);
 
-        // 同时加载 close / volume / turnover，支撑两种 method
-        auto data = LoadHistoryData(sym_str, {"close", "volume", "turnover"});
-        if (data.empty() || !data.count("close") || !data.count("volume") || !data.count("turnover")) {
-            WARN("[Capacity] Failed to load data for {} (close/volume/turnover)", sym_str);
+        // 同时加载 close / volume / amount，支撑两种 method
+        auto data = LoadHistoryData(sym_str, {"close", "volume", "amount"});
+        if (data.empty() || !data.count("close") || !data.count("volume") || !data.count("amount")) {
+            WARN("[Capacity] Failed to load data for {} (close/volume/amount)", sym_str);
             return false;
         }
 
         const auto& close    = data.at("close");
         const auto& volume   = data.at("volume");
-        const auto& turnover = data.at("turnover");
+        const auto& turnover = data.at("amount");
         size_t n = close.size();
 
         SymbolLiquidity liq;

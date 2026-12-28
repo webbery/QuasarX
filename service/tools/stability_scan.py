@@ -118,7 +118,10 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--min-obs", type=int, default=200)
     ap.add_argument("--winsorize", type=float, default=0.01)
     ap.add_argument("--limit-eps", type=float, default=0.002)
-    ap.add_argument("--min-turnover", type=float, default=0.0)
+    ap.add_argument("--min-turnover", type=float, default=0.0,
+                    help="最低换手率（OHLCV 的 turnover_rate 列）; 0=不过滤")
+    ap.add_argument("--min-amount", type=float, default=0.0,
+                    help="最低成交额（OHLCV 的 amount 列）; 0=不过滤")
     ap.add_argument("--emit-events", action="store_true")
     return ap.parse_args()
 
@@ -203,7 +206,8 @@ def main() -> None:
         fwd = winsorize_cs(fwd, args.winsorize)
         fwd_by_h[h] = fwd
         mask_by_h[h] = build_trade_mask(close, h, args.entry, ohlcv,
-                                        args.limit_eps, args.min_turnover)
+                                        args.limit_eps, args.min_turnover,
+                                        args.min_amount)
     step("compute_target", "done", horizons=horizons,
          primary_horizon=args.return_horizon)
 
@@ -384,6 +388,7 @@ def main() -> None:
             "min_names": args.min_names, "nw_lag": args.nw_lag,
             "min_obs": args.min_obs, "winsorize": args.winsorize,
             "limit_eps": args.limit_eps, "min_turnover": args.min_turnover,
+            "min_amount": args.min_amount,
         },
     }
 

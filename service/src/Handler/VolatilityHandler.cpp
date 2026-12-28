@@ -236,7 +236,7 @@ VolatilityHandler::VolatilityDataset VolatilityHandler::loadDataset(
             } else {
                 symbol_t sym = to_symbol(toInternalSymbol(symbol));
                 auto multi = LoadHistoryDataWithFreq(
-                    sym, {"close", "open", "high", "low", "volume", "turnover"},
+                    sym, {"close", "open", "high", "low", "volume", "amount", "turnover_rate"},
                     req._start_date, req._end_date, req._target_freq,
                     AdjType::HFQ, &dates, req._fill);
 

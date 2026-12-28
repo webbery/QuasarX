@@ -19,8 +19,8 @@
   - 其余列按 symbol 前缀切分为特征宽表
 
 OHLCV（可选），支持三种格式：
-  A. 宽表 CSV：列名 `<symbol>.open/.high/.low/.close/.volume/.turnover`
-  B. 长表 CSV：列 `date,symbol,open,high,low,close,volume,turnover`
+  A. 宽表 CSV：列名 `<symbol>.open/.high/.low/.close/.volume/.amount/.turnover_rate`
+  B. 长表 CSV：列 `date,symbol,open,high,low,close,volume,amount,turnover_rate`
   C. 目录：每个标的一个 CSV，文件名即代码（如 sh.600176.csv）
 没有 OHLCV 时退回 close-to-close，并跳过涨跌停/停牌/流动性过滤。
 """
@@ -48,7 +48,7 @@ __all__ = [
     "split_periods",
 ]
 
-OHLCV_FIELDS = ("open", "high", "low", "close", "volume", "turnover")
+OHLCV_FIELDS = ("open", "high", "low", "close", "volume", "amount", "turnover_rate")
 
 
 def log(msg: str) -> None:
@@ -167,9 +167,10 @@ def _wide_ohlcv(df: pd.DataFrame, index: pd.Index) -> dict[str, pd.DataFrame] | 
 def _long_ohlcv(df: pd.DataFrame, index: pd.Index,
                 default_symbol: str | None) -> dict[str, pd.DataFrame] | None:
     low = {c.lower(): c for c in df.columns}
-    if "date" not in low:
+    date_col = low.get("date") or low.get("datetime")
+    if date_col is None:
         return None
-    date = pd.to_datetime(df[low["date"]])
+    date = pd.to_datetime(df[date_col])
     if "symbol" in low:
         syms = df[low["symbol"]].map(normalize_symbol)
     elif default_symbol:
@@ -265,10 +266,12 @@ def compute_forward(close: pd.DataFrame, horizon: int, entry: str,
 
 def build_trade_mask(close: pd.DataFrame, horizon: int, entry: str,
                      ohlcv: dict[str, pd.DataFrame] | None,
-                     limit_eps: float, min_turnover: float) -> pd.DataFrame | None:
+                     limit_eps: float, min_turnover: float,
+                     min_amount: float = 0.0) -> pd.DataFrame | None:
     """可交易性掩码：停牌、涨跌停、低流动性。
 
     没有 OHLCV 时返回 None（报告里会标注未过滤）。
+    min_turnover 过滤换手率（turnover_rate），min_amount 过滤成交额（amount）。
     """
     if ohlcv is None:
         return None
@@ -282,10 +285,15 @@ def build_trade_mask(close: pd.DataFrame, horizon: int, entry: str,
         # 入场那根 bar 必须有成交量
         mask &= v.shift(-1 if entry == "next_open" else 0) > 0
 
-    turnover = ohlcv.get("turnover")
-    if turnover is not None and min_turnover > 0:
-        to = turnover.reindex(index=index, columns=symbols)
-        mask &= to.shift(-1 if entry == "next_open" else 0) >= min_turnover
+    turnover_rate = ohlcv.get("turnover_rate")
+    if turnover_rate is not None and min_turnover > 0:
+        tr = turnover_rate.reindex(index=index, columns=symbols)
+        mask &= tr.shift(-1 if entry == "next_open" else 0) >= min_turnover
+
+    amount = ohlcv.get("amount")
+    if amount is not None and min_amount > 0:
+        amt = amount.reindex(index=index, columns=symbols)
+        mask &= amt.shift(-1 if entry == "next_open" else 0) >= min_amount
 
     for sym in symbols:
         lim = limit_pct(sym) - limit_eps
