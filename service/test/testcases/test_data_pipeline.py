@@ -31,6 +31,7 @@
 后重启服务），本文件不重复覆盖。
 """
 import importlib
+import importlib.abc
 import importlib.util
 import json
 import os
@@ -76,6 +77,32 @@ def _kwargs(auth_token, **extra):
     return kwargs
 
 
+class _StubLoader(importlib.abc.Loader):
+    """占位模块加载器：产出空模块，被占位包的属性访问不到即报错"""
+
+    def create_module(self, spec):
+        return types.ModuleType(spec.name)
+
+    def exec_module(self, module):
+        pass
+
+
+class _StubFinder:
+    """为缺依赖的顶层包按需生成占位子模块
+
+    接住 baostock.common.contants 这类子模块导入；
+    只塞一个普通 ModuleType 会报 "'baostock' is not a package"。
+    """
+
+    def __init__(self, roots):
+        self._roots = set(roots)
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.split(".")[0] not in self._roots:
+            return None
+        return importlib.util.spec_from_loader(fullname, _StubLoader(), is_package=True)
+
+
 def _load_tool(filename, stub_modules=()):
     """按文件路径加载 tools/ 下的脚本，不执行 main()
 
@@ -88,9 +115,14 @@ def _load_tool(filename, stub_modules=()):
         try:
             importlib.import_module(name)
         except ImportError:
-            sys.modules[name] = types.ModuleType(name)
             injected.append(name)
 
+    # 占位包要接得住 baostock.common.contants 这类子模块导入
+    finder = _StubFinder(injected) if injected else None
+    if finder is not None:
+        sys.meta_path.insert(0, finder)
+
+    before = set(sys.modules)
     try:
         path = TOOLS_DIR / filename
         spec = importlib.util.spec_from_file_location(f"data_pipeline_{path.stem}", path)
@@ -98,9 +130,32 @@ def _load_tool(filename, stub_modules=()):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
     finally:
+        if finder is not None:
+            sys.meta_path.remove(finder)
+        # 撤掉占位包本身与它兜出来的子模块，别留在 sys.modules 里
         for name in injected:
-            sys.modules.pop(name, None)
+            stale = [k for k in list(sys.modules)
+                     if k not in before and (k == name or k.startswith(name + "."))]
+            for key in stale:
+                sys.modules.pop(key, None)
     return module
+
+
+@pytest.fixture(autouse=True)
+def restore_baostock_send_msg():
+    """还原 baostock 的 send_msg
+
+    download_quote_bs.py 在 import 时就接管 baostock.util.socketutil.send_msg，
+    用完还原，免得影响后续用例里的 baostock 调用。
+    """
+    try:
+        import baostock.util.socketutil as bs_sock
+    except ImportError:
+        yield
+        return
+    original = bs_sock.send_msg
+    yield
+    bs_sock.send_msg = original
 
 
 def _next_day(ymd):

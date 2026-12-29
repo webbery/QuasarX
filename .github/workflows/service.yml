@@ -446,6 +446,8 @@ jobs:
           # 服务端运行与测试共用同一个 Python 环境，缺 optuna 时 optimize 接口
           # 会在 import 阶段直接退出，导致所有 CV 测试被误报为"未输出 result"。
           pip install optuna
+          # baostock：download_quote_bs.py 顶层要 import 它及其子模块
+          pip install baostock
 
       - name: Create TLS certificates
         run: |
