@@ -35,10 +35,14 @@
 #include <net/if.h>
 #include <net/if_arp.h>
 #include <dirent.h>
+#include <poll.h>
+#include <fcntl.h>
+#include <signal.h>
 #endif
 #include <vector>
 #include <fstream>
 #include <algorithm>
+#include <chrono>
 #include "Util/string_algorithm.h"
 #include "server.h"
 
@@ -269,6 +273,114 @@ String GetMacAddr() {
     return mac;
 }
 
+#ifndef WIN32
+
+/// 子进程超时上限（毫秒）
+constexpr int kDefaultCommandTimeoutMs = 300000;   // 5 分钟
+
+namespace {
+
+/// 杀掉子进程所在的整个进程组
+void KillProcessGroup(pid_t pid) {
+    if (pid <= 0) return;
+    kill(-pid, SIGKILL);   // 进程组（含孙进程）
+    kill(pid, SIGKILL);    // 子进程本身
+}
+
+/// 等子进程结束：收管道输出 + 收割退出状态
+///
+/// 超时或服务退出时杀掉整个进程组。返回子进程是否正常退出（退出码 0）。
+bool WaitChildWithTimeout(int pipefd, pid_t pid, String& output, int timeoutMs,
+                          const String& what) {
+    // 读端设为非阻塞，配合 poll 使用
+    int flags = fcntl(pipefd, F_GETFL, 0);
+    if (flags >= 0) fcntl(pipefd, F_SETFL, flags | O_NONBLOCK);
+
+    const auto deadline = std::chrono::steady_clock::now()
+                        + std::chrono::milliseconds(timeoutMs);
+    std::array<char, 128> buffer;
+    int status = 0;
+    bool childExited = false;
+    bool eof = false;
+
+    while (true) {
+        // 取走管道里现成的数据；返回 0 表示写端已关闭
+        for (;;) {
+            ssize_t n = read(pipefd, buffer.data(), buffer.size() - 1);
+            if (n > 0) {
+                output.append(buffer.data(), n);
+                continue;
+            }
+            if (n == 0) { eof = true; break; }
+            if (errno == EINTR) continue;
+            break;   // EAGAIN：暂时没数据
+        }
+
+        // 子进程是否已退出
+        if (!childExited) {
+            pid_t w = waitpid(pid, &status, WNOHANG);
+            if (w == pid) {
+                childExited = true;
+            } else if (w < 0 && errno != EINTR) {
+                break;
+            }
+        }
+
+        // 数据取完且子进程已退 → 收工
+        if (childExited) {
+            ssize_t n = read(pipefd, buffer.data(), buffer.size() - 1);
+            if (n > 0) { output.append(buffer.data(), n); continue; }
+            break;
+        }
+
+        // 服务退出 → 立刻中止
+        if (Server::IsExit()) {
+            WARN("RunCommand: server exiting, killing child {}", what);
+            KillProcessGroup(pid);
+            waitpid(pid, &status, 0);
+            return false;
+        }
+
+        // 墙钟超时 → 杀整个进程组
+        if (std::chrono::steady_clock::now() >= deadline) {
+            WARN("RunCommand: timeout after {}ms, killing process group {}",
+                 timeoutMs, what);
+            KillProcessGroup(pid);
+            waitpid(pid, &status, 0);
+            return false;
+        }
+
+        // 等管道可读（100ms 一轮）
+        // 写端已关闭时 poll 会立刻返回 POLLHUP（空转），改用短睡
+        if (eof) {
+            usleep(100 * 1000);
+        } else {
+            struct pollfd pfd {};
+            pfd.fd = pipefd;
+            pfd.events = POLLIN;
+            poll(&pfd, 1, 100);
+        }
+    }
+
+    if (!childExited) {
+        waitpid(pid, &status, 0);
+    }
+    if (WIFSIGNALED(status)) {
+        WARN("RunCommand: child killed by signal {} (sig={}) {} rss={:.1f}MB",
+             WTERMSIG(status), WTERMSIG(status), what, getProcessRSS());
+        return false;
+    }
+    if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
+        WARN("RunCommand: child exit code {} {}", WEXITSTATUS(status), what);
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+#endif  // WIN32
+
 bool RunCommand(const std::string& cmd) {
   if (system(cmd.c_str())) {
     FATAL("run command {} fail.", cmd);
@@ -370,6 +482,7 @@ bool RunCommand(const std::string& cmd, String& output) {
     }
 
     if (pid == 0) { // 子进程
+        setpgid(0, 0);   // 自成组长，超时时父进程能整组杀
         close(pipefd[0]); // 关闭读端
         dup2(pipefd[1], STDOUT_FILENO); // 标准输出重定向到管道
         dup2(pipefd[1], STDERR_FILENO); // 标准错误也重定向到管道
@@ -380,26 +493,12 @@ bool RunCommand(const std::string& cmd, String& output) {
         exit(1); // 如果 execl 失败
     } else { // 父进程
         close(pipefd[1]); // 关闭写端
+        setpgid(pid, pid); // 与子进程的 setpgid 竞态时，总有一个生效
 
-        std::array<char, 128> buffer;
-        ssize_t bytes_read;
-        while ((bytes_read = read(pipefd[0], buffer.data(), buffer.size() - 1)) > 0) {
-            output.append(buffer.data(), bytes_read);
-        }
-
+        bool ok = WaitChildWithTimeout(pipefd[0], pid, output,
+                                       kDefaultCommandTimeoutMs, "cmd=" + cmd);
         close(pipefd[0]);
-        int status = 0;
-        waitpid(pid, &status, 0); // 等待子进程结束
-        if (WIFSIGNALED(status)) {
-            WARN("RunCommand: child killed by signal {} (sig={}) cmd={} rss={:.1f}MB",
-                 WTERMSIG(status), WTERMSIG(status), cmd, getProcessRSS());
-            return false;
-        }
-        if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
-            WARN("RunCommand: child exit code {} cmd={}", WEXITSTATUS(status), cmd);
-            return false;
-        }
-        return true;
+        return ok;
     }
 #endif
   return true;
@@ -546,6 +645,7 @@ bool RunCommand(const Vector<String>& argv, String& output) {
     }
 
     if (pid == 0) {  // 子进程
+        setpgid(0, 0);   // 自成组长，超时时父进程能整组杀
         close(pipefd[0]);
         dup2(pipefd[1], STDOUT_FILENO);
         dup2(pipefd[1], STDERR_FILENO);
@@ -562,26 +662,13 @@ bool RunCommand(const Vector<String>& argv, String& output) {
     }
 
     close(pipefd[1]);
+    setpgid(pid, pid); // 与子进程的 setpgid 竞态时，总有一个生效
 
-    std::array<char, 128> buffer;
-    ssize_t bytes_read;
-    while ((bytes_read = read(pipefd[0], buffer.data(), buffer.size() - 1)) > 0) {
-        output.append(buffer.data(), bytes_read);
-    }
+    bool ok = WaitChildWithTimeout(pipefd[0], pid, output,
+                                   kDefaultCommandTimeoutMs,
+                                   "program=" + argv[0]);
     close(pipefd[0]);
-
-    int status = 0;
-    waitpid(pid, &status, 0);
-    if (WIFSIGNALED(status)) {
-        WARN("RunCommand: child killed by signal {} program={}",
-             WTERMSIG(status), argv[0]);
-        return false;
-    }
-    if (WIFEXITED(status) && WEXITSTATUS(status) != 0) {
-        WARN("RunCommand: child exit code {} program={}", WEXITSTATUS(status), argv[0]);
-        return false;
-    }
-    return true;
+    return ok;
 #endif
 }
 

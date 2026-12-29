@@ -25,6 +25,7 @@ import os
 import socket
 import sys
 import time
+import zlib
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -36,10 +37,135 @@ except ImportError:
     print("  pip install baostock pandas")
     sys.exit(1)
 
+import baostock.common.contants as bs_cons
+import baostock.common.context as bs_context
+import baostock.util.socketutil as bs_sock
+
 
 # baostock 的 socket 默认无超时，服务端漏回完整报文时 recv 会永久阻塞。
 # 超时后抛 socket.timeout，脚本以非零码退出，由调用方按下载失败处理。
 socket.setdefaulttimeout(int(os.environ.get("BAOSTOCK_TIMEOUT", "45")))
+
+# 单次请求的墙钟上限（秒）
+DEADLINE_SEC = float(os.environ.get("BAOSTOCK_DEADLINE", "60"))
+
+# 单次响应累计上限（字节）
+MAX_RECV_BYTES = int(os.environ.get("BAOSTOCK_MAX_RECV", str(64 * 1024 * 1024)))
+
+# baostock 的报文结束符
+BS_END = b"<![CDATA[]]>\n"
+
+# 连接是否已判为坏。为 True 时，下一次请求前重建连接
+_bs_dirty = False
+
+
+class BsTimeout(Exception):
+    """请求超过墙钟 deadline"""
+
+
+class BsProtocolError(Exception):
+    """响应格式异常（空响应 / 超长 / 连接已断）"""
+
+
+def _bs_recv_with_deadline(sock_obj, deadline):
+    """按结束符收报文，带墙钟 deadline。"""
+    receive = b""
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise BsTimeout("baostock 响应超时")
+        # 每次 recv 前把 socket 超时压到剩余时间内：
+        # 服务端完全静默时靠它返回，慢速滴字节时靠墙钟 deadline 兜底
+        sock_obj.settimeout(min(remaining, 5.0))
+        try:
+            chunk = sock_obj.recv(8192)
+        except socket.timeout:
+            continue
+        if not chunk:
+            raise BsProtocolError("baostock 连接已被服务端关闭")
+        receive += chunk
+        if len(receive) > MAX_RECV_BYTES:
+            raise BsProtocolError(
+                "baostock 响应超过 {} 字节上限".format(MAX_RECV_BYTES))
+        if receive[-len(BS_END):] == BS_END:
+            return receive
+
+
+def _bs_send_msg(msg):
+    """替代 baostock 的 send_msg：套墙钟 deadline，空响应/超长立即报错。
+
+    坏连接会被标记下来，下一次请求前重建连接。
+    """
+    global _bs_dirty
+
+    sock_obj = getattr(bs_context, "default_socket", None)
+    if sock_obj is None:
+        raise BsProtocolError("baostock 未登录")
+
+    deadline = time.monotonic() + DEADLINE_SEC
+
+    try:
+        sock_obj.send((msg + "\n").encode("utf-8"))
+        receive = _bs_recv_with_deadline(sock_obj, deadline)
+
+        head_bytes = receive[0:bs_cons.MESSAGE_HEADER_LENGTH]
+        head_str = bytes.decode(head_bytes)
+        head_arr = head_str.split(bs_cons.MESSAGE_SPLIT)
+        if head_arr[1] in bs_cons.COMPRESSED_MESSAGE_TYPE_TUPLE:
+            head_inner_length = int(head_arr[2])
+            body_str = bytes.decode(zlib.decompress(
+                receive[bs_cons.MESSAGE_HEADER_LENGTH:
+                        bs_cons.MESSAGE_HEADER_LENGTH + head_inner_length]))
+            return head_str + body_str
+        return bytes.decode(receive)
+    except (BsTimeout, BsProtocolError):
+        _bs_dirty = True
+        raise
+    except Exception as ex:
+        _bs_dirty = True
+        raise BsProtocolError("baostock 请求失败: {}".format(ex))
+
+
+def _bs_ensure_connection():
+    """连接缺失或已判为坏时重新 login 建新连接。"""
+    global _bs_dirty
+
+    sock_obj = getattr(bs_context, "default_socket", None)
+    if sock_obj is not None and not _bs_dirty:
+        return
+
+    if sock_obj is not None:
+        try:
+            sock_obj.close()
+        except OSError:
+            pass
+        bs_context.default_socket = None
+
+    lg = bs.login()
+    if lg.error_code != '0':
+        _bs_dirty = True
+        raise BsProtocolError("baostock 重新登录失败: {}".format(lg.error_msg))
+    _bs_dirty = False
+
+
+def _bs_guarded_call(fn, *args, **kwargs):
+    """执行一次 baostock 调用；连接坏掉时先重建连接再重试一次。
+
+    只在坏连接时重连，好连接继续复用。
+    """
+    global _bs_dirty
+
+    try:
+        _bs_ensure_connection()
+        return fn(*args, **kwargs)
+    except (BsTimeout, BsProtocolError):
+        _bs_dirty = True
+        _bs_ensure_connection()
+        return fn(*args, **kwargs)
+
+
+# 接管 baostock 的收发
+bs_sock.send_msg = _bs_send_msg
 
 # 输出被服务端捕获时（管道）只用 ASCII：服务端把 stdout 按字节截断写日志，
 # 截在多字节字符中间会产出非法 UTF-8。终端里直接跑时保留原编码。
@@ -202,7 +328,7 @@ def download_etf_data(
     else:
         fields = MINUTE_FIELDS
 
-    try:
+    def _query_all_pages():
         rs = bs.query_history_k_data_plus(
             symbol,
             fields,
@@ -211,12 +337,13 @@ def download_etf_data(
             frequency=frequency,
             adjustflag=adjust,
         )
-
         if rs.error_code != '0':
             print(f"  [{symbol}] 查询失败: {rs.error_msg}")
             return pd.DataFrame()
+        return fetch_all_pages(rs)
 
-        df = fetch_all_pages(rs)
+    try:
+        df = _bs_guarded_call(_query_all_pages)
 
         if df.empty:
             print(f"  [{symbol}] 无数据 ({freq}, {start_date} ~ {end_date})")
@@ -441,7 +568,11 @@ def main():
 
     # 登录
     print("\n登录 BaoStock...")
-    lg = bs.login()
+    try:
+        lg = bs.login()
+    except (BsTimeout, BsProtocolError) as e:
+        print(f"登录失败: {e}")
+        sys.exit(2)
     if lg.error_code != '0':
         print(f"登录失败: {lg.error_msg}")
         sys.exit(2)
@@ -471,7 +602,11 @@ def main():
             sys.exit(2)
 
     finally:
-        bs.logout()
+        # 登出走的是同一套收发，断连时不该盖掉真正的错误
+        try:
+            bs.logout()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":
