@@ -166,7 +166,7 @@ void StockDetailHandler::get(const httplib::Request& req, httplib::Response& res
   jsn["lower"] = quote._lower;
   jsn["price"] = quote._close;
   jsn["volume"] = quote._volume;
-  jsn["amount"] = quote._turnover;
+  jsn["amount"] = quote._amount;
   res.status = 200;
   res.set_content(jsn.dump(), "application/json");
 }

@@ -93,7 +93,7 @@ TEST_TABLE = 'stock_1d'
 # bar3: 2024-01-05, close=10.80
 # bar4: 2024-01-08, close=11.00
 STOCK_CSV_LINES = [
-    "datetime,open,close,high,low,volume,turnover",
+    "datetime,open,close,high,low,volume,amount",
     "2024-01-02 00:00:00,9.90,10.00,10.10,9.80,100000,1000000",
     "2024-01-03 00:00:00,10.00,10.50,10.60,9.95,120000,1260000",
     "2024-01-04 00:00:00,10.30,10.20,10.40,10.10,150000,1530000",
@@ -511,7 +511,7 @@ class TestBaostockFormulaRegression:
         """
         symbol = 'sh.999991'
         stock_lines = [
-            "datetime,open,close,high,low,volume,turnover",
+            "datetime,open,close,high,low,volume,amount",
             "2024-02-01 00:00:00,9.90,10.00,10.10,9.80,100000,1000000",
             "2024-02-02 00:00:00,9.95,10.00,10.10,9.85,100000,1000000",  # 除权日
         ]
@@ -537,7 +537,7 @@ class TestBaostockFormulaRegression:
         """
         symbol = 'sh.999992'
         stock_lines = [
-            "datetime,open,close,high,low,volume,turnover",
+            "datetime,open,close,high,low,volume,amount",
             "2024-03-01 00:00:00,19.80,20.00,20.20,19.70,100000,2000000",
             "2024-03-04 00:00:00,19.85,20.00,20.20,19.75,100000,2000000",
         ]
@@ -566,7 +566,7 @@ class TestBaostockFormulaRegression:
         """
         symbol = 'sh.999993'
         stock_lines = [
-            "datetime,open,close,high,low,volume,turnover",
+            "datetime,open,close,high,low,volume,amount",
             "2024-04-01 00:00:00,14.80,15.00,15.20,14.70,100000,1500000",
             "2024-04-02 00:00:00,14.85,15.00,15.20,14.75,100000,1500000",
         ]
@@ -595,7 +595,7 @@ class TestBaostockFormulaRegression:
         """
         symbol = 'sh.999994'
         stock_lines = [
-            "datetime,open,close,high,low,volume,turnover",
+            "datetime,open,close,high,low,volume,amount",
             "2024-05-01 00:00:00,14.80,15.00,15.20,14.70,100000,1500000",
             "2024-05-06 00:00:00,14.85,15.00,15.20,14.75,100000,1500000",
         ]
@@ -625,7 +625,7 @@ class TestBaostockFormulaRegression:
         """
         symbol = 'sh.999995'
         stock_lines = [
-            "datetime,open,close,high,low,volume,turnover",
+            "datetime,open,close,high,low,volume,amount",
             "2024-06-01 00:00:00,19.80,20.00,20.20,19.70,100000,2000000",
             "2024-06-03 00:00:00,19.85,20.00,20.20,19.75,100000,2000000",
         ]

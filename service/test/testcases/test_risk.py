@@ -132,11 +132,11 @@ def _build_universe():
 
 
 def _write_csv(path: Path, days: List[date], closes: List[float], volume: int) -> None:
-    """表头与列序: datetime,open,close,high,low,volume,turnover（close 第 3 列）。
+    """表头与列序: datetime,open,close,high,low,volume,amount（close 第 3 列）。
 
     open 用前收盘，high/low 覆盖 open 与 close，保证 OHLC 自洽。
     """
-    lines = ["datetime,open,close,high,low,volume,turnover"]
+    lines = ["datetime,open,close,high,low,volume,amount"]
     prev_close = 100.0
     for day, close in zip(days, closes):
         open_ = prev_close

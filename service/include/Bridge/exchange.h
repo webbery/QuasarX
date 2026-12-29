@@ -396,7 +396,7 @@ struct QuoteInfo {
 
   uint64_t _volume;
   double _value;
-  uint64_t _turnover;
+  uint64_t _amount;   // 成交额（元）
 
   double _high;
   double _low;
@@ -414,7 +414,7 @@ struct QuoteInfo {
   char _confidence;// 置信度 0-100
 
   YAS_DEFINE_STRUCT_SERIALIZE("QuoteInfo", _symbol, _time, _open, _close,
-    _adj_open, _adj_close, _adj_high, _adj_low, _volume, _value, _turnover, _high, _low, _bidPrice, _bidVolume, _askPrice, _askVolume,
+    _adj_open, _adj_close, _adj_high, _adj_low, _volume, _value, _amount, _high, _low, _bidPrice, _bidVolume, _askPrice, _askVolume,
     _source, _confidence, _upper, _lower);
 };
 

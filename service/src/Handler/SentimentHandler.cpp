@@ -172,7 +172,7 @@ bool SentimentHandler::BuildPanel(Vector<PanelRow>& out, String* err) {
         double _close = kNaN;
         double _volume = kNaN;
         double _amount = kNaN;
-        double _turnover = kNaN;
+        double _turnover_rate = kNaN;
     };
     std::map<String, Vector<Bar>> barsBySymbol;
     std::set<String> dateSet;
@@ -186,7 +186,7 @@ bool SentimentHandler::BuildPanel(Vector<PanelRow>& out, String* err) {
             rec._close = b.close;
             rec._volume = static_cast<double>(b.volume);
             rec._amount = b.amount;
-            rec._turnover = b.turnover_rate;
+            rec._turnover_rate = b.turnover_rate;
             barsBySymbol[b.symbol].push_back(std::move(rec));
             dateSet.insert(rec._date);
         }
@@ -201,7 +201,7 @@ bool SentimentHandler::BuildPanel(Vector<PanelRow>& out, String* err) {
     for (const auto& kv : barsBySymbol) {
         for (const Bar& b : kv.second) {
             if (!(b._volume > 0.0) || !(b._amount > 0.0)) continue;
-            turnByDate[b._date].push_back(b._turnover);
+            turnByDate[b._date].push_back(b._turnover_rate);
             amtByDate[b._date].push_back(b._amount);
         }
     }

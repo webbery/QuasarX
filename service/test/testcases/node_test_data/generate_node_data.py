@@ -328,7 +328,7 @@ def write_csv(symbol, prices, start_date, hfq_path, org_path, anomaly_bar=None,
     # 写 hfq (后复权，连续价格)
     with open(hfq_path, 'w', newline='') as f:
         writer = csv.writer(f)
-        writer.writerow(['datetime', 'open', 'close', 'high', 'low', 'volume', 'turnover'])
+        writer.writerow(['datetime', 'open', 'close', 'high', 'low', 'volume', 'amount'])
         for row in rows_data:
             writer.writerow(row)
     # 默认 org = hfq（无分红时两者一致）

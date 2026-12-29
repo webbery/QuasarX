@@ -59,7 +59,9 @@ REAL_STOCK_CANDIDATES = [
     "sh.600000", "sh.600009", "sh.600018", "sh.600028", "sh.600030",
     "sh.600036", "sz.000001", "sz.000002", "sz.000063", "sz.000100",
 ]
-QUOTE_HEADER = ["datetime", "open", "close", "high", "low", "volume", "turnover"]
+# 行情 CSV 表头：日线 8 列，与 QuoteData::ExpectedColumns() 逐字一致
+# （第 7 列 amount=成交额，第 8 列 turnover_rate=换手率）
+QUOTE_HEADER = ["datetime", "open", "close", "high", "low", "volume", "amount", "turnover_rate"]
 
 
 # ═══════════════════════════════════════════════════════════
@@ -271,6 +273,7 @@ class TestDownloadScriptContracts:
         """行情 CSV 表头/列序必须等于 QuoteData::ExpectedColumns()
 
         QuoteDB::importCsv 是按位置解析的 —— 表头顺序一变，价格列就整体错位。
+        日线 8 列（成交额 amount + 换手率 turnover_rate），分钟线 7 列（无换手率）。
         """
         pd = pytest.importorskip("pandas")
         mod = _load_tool("download_quote_bs.py", ("baostock",))
@@ -282,13 +285,20 @@ class TestDownloadScriptContracts:
             "high": [10.6],
             "low": [9.9],
             "volume": [100000],
-            "turnover": [1050000.0],
+            "amount": [1050000.0],
+            "turnover_rate": [1.25],
         })
         out = tmp_path / "quote.csv"
         assert mod.save_csv(df, str(out)) is True
 
         header = out.read_text(encoding="utf-8").splitlines()[0].strip().split(",")
         assert header == QUOTE_HEADER
+
+        # 分钟线没有换手率 —— 少一列，与 C++ 侧 minuteCols 对齐
+        out_minute = tmp_path / "quote_minute.csv"
+        assert mod.save_csv(df.drop(columns=["turnover_rate"]), str(out_minute)) is True
+        minute_header = out_minute.read_text(encoding="utf-8").splitlines()[0].strip().split(",")
+        assert minute_header == QUOTE_HEADER[:7]
 
 
 # ═══════════════════════════════════════════════════════════
@@ -526,7 +536,7 @@ class TestQuoteSuspensionMarker:
     @pytest.mark.timeout(20)
     def test_zero_volume_bar_is_marked_suspended(self, auth_token):
         lines = [
-            "datetime,open,close,high,low,volume,turnover",
+            "datetime,open,close,high,low,volume,amount",
             # 停牌日：没有成交量（BaoStock 停牌日的典型形态）
             f"{self.DATE_SUSPENDED} 00:00:00,10.00,10.50,10.60,9.90,0,0",
             # 正常交易日：必须有成交

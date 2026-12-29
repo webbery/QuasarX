@@ -168,7 +168,7 @@ def write_csv(symbol, prices, hfq_path, org_path):
         with open(path, "w", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(["datetime", "open", "close", "high", "low",
-                             "volume", "turnover"])
+                             "volume", "amount"])
             current = START_DATE
             for close in prices:
                 while current.weekday() >= 5:

@@ -138,7 +138,7 @@ void CTPQuote::OnRtnDepthMarketData(CThostFtdcDepthMarketDataField *pDepthMarket
   // time(&cur_tick);
   info._time = update_tick;
   info._volume = pDepthMarketData->Volume;
-  info._turnover = pDepthMarketData->Turnover;
+  info._amount = pDepthMarketData->Turnover;
 
   info._bidPrice[0] = GET_DOUBLE_VALUE(pDepthMarketData->BidPrice1);
   info._bidPrice[1] = GET_DOUBLE_VALUE(pDepthMarketData->BidPrice2);

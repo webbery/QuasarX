@@ -269,7 +269,7 @@ export const timeSeriesTool = tool(
         .describe("标的代码，逗号分隔（仅 symbols 模式；series 模式下可作命名）"),
       series: z.array(z.array(z.number())).optional()
         .describe("直接传入的时间序列（二维数组，每行一条；仅 series 模式）"),
-      field: z.enum(["close","open","high","low","volume","turnover"]).optional()
+      field: z.enum(["close","open","high","low","volume","amount","turnover_rate"]).optional()
         .describe("ohlcv 域（仅 symbols 模式，默认 close）"),
       start_date: z.string().optional().describe("起始日期 YYYY-MM-DD（仅 symbols 模式）"),
       end_date: z.string().optional().describe("结束日期 YYYY-MM-DD（仅 symbols 模式）"),

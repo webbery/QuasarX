@@ -442,7 +442,7 @@ INTEG_DIVIDEND_HEADER = [
 # 后复权口径（因子作用于除权日当天及之后）: bar0 (除权前) adj_close = 10.00,
 # bar1 (除权日) adj_close = 10.00 × 1.30 = 13.00
 INTEG_STOCK_LINES = [
-    "datetime,open,close,high,low,volume,turnover",
+    "datetime,open,close,high,low,volume,amount",
     "2024-07-01 00:00:00,9.90,10.00,10.10,9.80,100000,1000000",
     "2024-07-02 00:00:00,9.95,10.00,10.10,9.85,100000,1000000",  # 除权日
 ]
@@ -855,7 +855,7 @@ ACC_STRATEGY_NAME = "acc_test_strategy"
 ACC_CAPITAL = 500000
 ACC_BAR2_DATE = "2024-08-02"
 ACC_STOCK_LINES = [
-    "datetime,open,close,high,low,volume,turnover",
+    "datetime,open,close,high,low,volume,amount",
     "2024-08-01 00:00:00,9.90,10.00,10.10,9.80,100000,1000000",
     "2024-08-02 00:00:00,10.00,10.50,10.60,9.90,100000,1000000",
 ]
@@ -971,7 +971,7 @@ TF_SYMBOL = "sh.888888"
 
 # 无分红场景：3 根 bar，adj_close 应等于 org_close
 TF_STOCK_LINES_NO_DIV = [
-    "datetime,open,close,high,low,volume,turnover",
+    "datetime,open,close,high,low,volume,amount",
     "2025-03-01 00:00:00,10.00,10.50,10.80,9.90,100000,1050000",
     "2025-03-02 00:00:00,10.50,11.00,11.20,10.40,120000,1320000",
     "2025-03-03 00:00:00,11.00,10.80,11.10,10.70,80000,864000",
@@ -980,7 +980,7 @@ TF_STOCK_LINES_NO_DIV = [
 # 单次分红场景：3 根 bar + 10送5 分红
 # 除权参考价 = 21.00 / 1.5 = 14.00 → 除权日 raw 价取 14.00（与参考价一致）
 TF_STOCK_LINES_SINGLE_DIV = [
-    "datetime,open,close,high,low,volume,turnover",
+    "datetime,open,close,high,low,volume,amount",
     "2025-04-01 00:00:00,20.00,21.00,21.50,19.80,200000,4200000",  # 除权前
     "2025-04-02 00:00:00,14.00,14.00,14.40,13.80,250000,3500000",  # 除权日
     "2025-04-03 00:00:00,14.00,14.50,14.80,13.90,300000,4350000",  # 除权后
@@ -999,7 +999,7 @@ TF_STOCK_LINES_SINGLE_DIV = [
 #   2025-03-01: 1.2 (只有分红1已发生)
 #   2025-05-01: 1.2 × 1.3 = 1.56 (两次分红都已发生)
 TF_STOCK_LINES_MULTI_DIV = [
-    "datetime,open,close,high,low,volume,turnover",
+    "datetime,open,close,high,low,volume,amount",
     "2025-01-01 00:00:00,99.00,100.00,101.00,98.00,100000,10000000",
     "2025-03-01 00:00:00,59.00,60.00,61.00,58.00,150000,9000000",
     "2025-05-01 00:00:00,49.00,50.00,51.00,48.00,200000,10000000",

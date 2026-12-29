@@ -31,7 +31,7 @@
             <option value="high">H 最高价</option>
             <option value="low">L 最低价</option>
             <option value="volume">V 成交量</option>
-            <option value="turnover">T 换手率</option>
+            <option value="turnover_rate">T 换手率</option>
           </select>
         </div>
 

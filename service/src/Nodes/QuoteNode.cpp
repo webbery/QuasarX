@@ -45,6 +45,8 @@ double QuoteInputNode::getProp(const QuoteInfo& quote, const String& property) c
     if (property == "high") return quote._high;
     if (property == "low") return quote._low;
     if (property == "volume") return (double)quote._volume;
+    // amount = 成交额
+    if (property == "amount") return (double)quote._amount;
     return 0.0;
 }
 
@@ -149,9 +151,9 @@ bool QuoteInputNode::Init(const nlohmann::json& config) {
     // 默认输出字段：当前节点输出的所有行情属性
     // 注：_outs 的 key 是 sourceHandle（前端生成 "output"），不是字段名；
     //     单纯依赖 _outs 解析字段名会让 _properties 为空导致 out_elements() 返回 0。
-    //     这里默认填充标准字段（open/close/high/low/volume/turnover），覆盖前端单 output handle 场景。
+    //     这里默认填充标准字段（open/close/high/low/volume/amount），覆盖前端单 output handle 场景。
     static const Set<String> default_props = {
-        "open", "close", "high", "low", "volume", "turnover"
+        "open", "close", "high", "low", "volume", "amount"
     };
 
     Set<String> visited_propers;

@@ -23,7 +23,7 @@
 #define TICKFLOW_URL    "https://api.tickflow.org"
 
 namespace {
-// 成交量口径判定容差：turnover/(volume*close) 的历史中位数记作 r_hist（≈ VWAP/收盘价）。
+// 成交量口径判定容差：amount/(volume*close) 的历史中位数记作 r_hist（≈ VWAP/收盘价）。
 // 同口径时新值与 r_hist 相等，源是「手」时新值是 r_hist 的 100 倍。
 // 两个候选口径相差 100 倍，25% 的容差足以区分，又不会被单日 VWAP 偏离带偏。
 constexpr double kVolumeRatioTolerance = 0.25;
@@ -252,13 +252,13 @@ void TickFlowBridge::refreshAdjFactor(symbol_t sym) {
 }
 
 // 成交量口径标定：TickFlow 的 snapshot volume 是「手」，库里（BaoStock）是「股」。
-// 用 turnover/(volume*close) 这个无量纲比值与历史近端的同一比值对比来判定，不写死系数：
+// 用 amount/(volume*close) 这个无量纲比值与历史近端的同一比值对比来判定，不写死系数：
 // 比值与历史一致 → 已经是股；比值是历史的 100 倍 → 源是手，写入前 ×100。
 // 返回：**归一化后的成交量（股）**，不是倍数。调用方直接当 volume 用。
 int64_t TickFlowBridge::normalizeVolume(symbol_t sym, int64_t volume,
-                                        double turnover, double close) {
+                                        double amount, double close) {
     // 无成交（停牌）/无成交额/无价格：无从标定，保持原值
-    if (volume <= 0 || turnover <= 0 || close <= 0) {
+    if (volume <= 0 || amount <= 0 || close <= 0) {
         return volume;
     }
 
@@ -272,9 +272,9 @@ int64_t TickFlowBridge::normalizeVolume(symbol_t sym, int64_t volume,
         }
     }
 
-    const double r_new = turnover / (static_cast<double>(volume) * close);
+    const double r_new = amount / (static_cast<double>(volume) * close);
     RecentBars recent;
-    const double r_hist = LoadRecentBars(sym, recent) ? recent._turnRatio : 0.0;
+    const double r_hist = LoadRecentBars(sym, recent) ? recent._amountRatio : 0.0;
 
     unsigned scale = 1;
     bool decided = false;
@@ -303,10 +303,10 @@ int64_t TickFlowBridge::normalizeVolume(symbol_t sym, int64_t volume,
                  volume, result, recent._samples);
         } else {
             // 判定不清（源既不像股也不像手）：不硬猜倍数，改用成交额反推
-            // volume = turnover / (r_hist * close)（r_hist ≈ VWAP/收盘价），
+            // volume = amount / (r_hist * close)（r_hist ≈ VWAP/收盘价），
             // 至少保证量级与历史同源；两者都不可用时才保留原值。
             if (r_hist > 0 && close > 0) {
-                result = static_cast<int64_t>(turnover / (r_hist * close));
+                result = static_cast<int64_t>(amount / (r_hist * close));
             }
             if (st._attempts < 7) {
                 ++st._attempts;
@@ -314,10 +314,10 @@ int64_t TickFlowBridge::normalizeVolume(symbol_t sym, int64_t volume,
             if (!st._warned) {
                 st._warned = true;
                 WARN("[TickFlow] normalizeVolume: {} 成交量口径判定不清"
-                     "（源 volume={} turnover={:.2f} close={:.4f} → 比值={:.4f}，"
+                     "（源 volume={} amount={:.2f} close={:.4f} → 比值={:.4f}，"
                      "历史基准={:.4f}，历史样本 {} 根）—— 改用成交额反推 volume={}，"
                      "该 bar 的成交量精度可能略低于其他 bar",
-                     get_symbol(sym), volume, turnover, close, r_new, r_hist,
+                     get_symbol(sym), volume, amount, close, r_new, r_hist,
                      recent._samples, result);
             }
         }
@@ -711,7 +711,7 @@ void TickFlowBridge::WriteCloseDataToStock1d(const QuoteInfo& quote) {
     bar.high = quote._high;
     bar.low = quote._low;
     bar.volume = static_cast<int64_t>(quote._volume);
-    bar.amount = static_cast<double>(quote._turnover);
+    bar.amount = static_cast<double>(quote._amount);
     bar.ext = (bar.volume == 0) ? 0x01 : 0;  // 停牌标记（成交量归一化不改变是否为 0）
 
     // 复权因子取自库里现存序列（refreshAdjFactor 从 stock_1d 最新 bar 读出），
@@ -979,7 +979,7 @@ void TickFlowBridge::ParseResponse(const String& response) {
             quote._high = item.value("high", 0.0);
             quote._low = item.value("low", 0.0);
             const double rawAmount = item.value("amount", 0.0);
-            quote._turnover = rawAmount;
+            quote._amount = rawAmount;
 
             // 成交量口径归一化：TickFlow 的 volume 是「手」，库里（BaoStock）是「股」。
             // 在入口统一一次，日线落库与分钟线聚合（KBarBuilder）共用同一口径。

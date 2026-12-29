@@ -1235,14 +1235,14 @@ bool LoadRecentBars(const symbol_t& sym, RecentBars& out) {
     }
 
     Vector<double> factors;
-    Vector<double> turnRatios;
+    Vector<double> amountRatios;
     for (const auto& b : bars) {
         if (b.close > 0 && b.adj_close > 0) {
             factors.push_back(b.adj_close / b.close);
         }
         // 成交量口径基准只取有成交的 bar（停牌 bar 的 volume/amount 都是 0）
         if (b.close > 0 && b.volume > 0 && b.amount > 0) {
-            turnRatios.push_back(b.amount / (static_cast<double>(b.volume) * b.close));
+            amountRatios.push_back(b.amount / (static_cast<double>(b.volume) * b.close));
         }
     }
     if (factors.empty()) {
@@ -1261,7 +1261,7 @@ bool LoadRecentBars(const symbol_t& sym, RecentBars& out) {
     out._samples = static_cast<int>(bars.size());
     out._factorLast = factors.back();
     out._factorMedian = medianOf(factors);
-    out._turnRatio = turnRatios.empty() ? 0.0 : medianOf(turnRatios);
+    out._amountRatio = amountRatios.empty() ? 0.0 : medianOf(amountRatios);
     return true;
 }
 

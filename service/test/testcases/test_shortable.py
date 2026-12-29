@@ -109,7 +109,7 @@ def _write_csv(symbol, base_price):
     with open(hfq_path, "w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["datetime", "open", "close", "high", "low",
-                         "volume", "turnover"])
+                         "volume", "amount"])
         writer.writerows(rows)
     shutil.copy2(hfq_path, org_dir / f"{symbol}.csv")
     return hfq_path

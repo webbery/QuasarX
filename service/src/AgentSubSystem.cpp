@@ -127,20 +127,20 @@ void DumpLastBarContext(const String& tag, DataContext& context,
 // 把最后一根 bar 真正喂进策略图的输入值落盘，与 live 的 [BarDump][live] 同格式。
 // 背景：回测与 live 的成交量口径曾经不一致（EMD/VMD 的输入是 volume），同一根
 // bar 会算出不同特征、甚至相反的信号。两边逐 bar 同格式打印后可直接 diff 复盘。
-// 额外打印 vwap（turnover/volume）与 adjf（adj_close/close）：前者偏离 close 一个量级
+// 额外打印 vwap（amount/volume）与 adjf（adj_close/close）：前者偏离 close 一个量级
 // 就是成交量单位不对（手/股），后者偏离历史一个量级就是复权基准不对，一眼可辨。
 void DumpLastBarInputs(const BacktestContext* btContext, uint64_t epochs) {
     if (!btContext) return;
     for (auto sym : btContext->getSymbols()) {
         const QuoteInfo* q = btContext->getQuote(sym);
         if (!q || q->_time <= 0) continue;
-        const double turnover = static_cast<double>(q->_turnover);
+        const double amount = static_cast<double>(q->_amount);
         INFO("[BarDump][backtest] {} {} close={:.4f} adj_close={:.4f} open={:.4f} "
-             "high={:.4f} low={:.4f} vol={} turnover={:.2f} vwap={:.4f} adjf={:.6f}",
+             "high={:.4f} low={:.4f} vol={} amount={:.2f} vwap={:.4f} adjf={:.6f}",
              get_symbol(sym), ToString(q->_time, "%Y-%m-%d"),
              q->_close, q->_adj_close, q->_open, q->_high, q->_low,
-             static_cast<long long>(q->_volume), turnover,
-             q->_volume > 0 ? turnover / static_cast<double>(q->_volume) : 0.0,
+             static_cast<long long>(q->_volume), amount,
+             q->_volume > 0 ? amount / static_cast<double>(q->_volume) : 0.0,
              q->_close > 0 ? q->_adj_close / q->_close : 0.0);
     }
     INFO("[BarDump][backtest] window={}~{} epochs={}",
@@ -2301,7 +2301,7 @@ void FlowSubsystem::StartDaily(const String& strategy, const Set<symbol_t>& symb
                         quote._high = bar.high;
                         quote._low = bar.low;
                         quote._volume = bar.volume;
-                        quote._turnover = bar.amount;
+                        quote._amount = bar.amount;
                         // 后复权价格
                         quote._adj_open = bar.adj_open > 0 ? bar.adj_open : bar.open;
                         quote._adj_close = bar.adj_close > 0 ? bar.adj_close : bar.close;

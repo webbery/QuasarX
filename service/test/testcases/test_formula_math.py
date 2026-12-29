@@ -1173,9 +1173,9 @@ def _signal_logic_write_csv(symbol, base_price):
             high = max(open_p, close) * 1.002
             low = min(open_p, close) * 0.998
         volume = int(np.random.uniform(1000000, 5000000))
-        turnover = round(volume * close, 2)
+        amount = round(volume * close, 2)
         rows.append([d.strftime("%Y-%m-%d"), round(open_p, 2), round(close, 2),
-                     round(high, 2), round(low, 2), volume, turnover])
+                     round(high, 2), round(low, 2), volume, amount])
         d += timedelta(days=1)
 
     hfq_path = SIGNAL_LOGIC_HFQ_DIR / f"{symbol}.csv"
@@ -1185,7 +1185,7 @@ def _signal_logic_write_csv(symbol, base_price):
 
     with open(hfq_path, 'w', newline='') as f:
         writer = csv.writer(f)
-        writer.writerow(['datetime', 'open', 'close', 'high', 'low', 'volume', 'turnover'])
+        writer.writerow(['datetime', 'open', 'close', 'high', 'low', 'volume', 'amount'])
         for row in rows:
             writer.writerow(row)
     shutil.copy2(hfq_path, org_path)
@@ -1567,7 +1567,7 @@ def _pct_write_csv(symbol, base_price):
     for path in (hfq_path, org_path):
         with open(path, 'w', newline='') as f:
             writer = csv.writer(f)
-            writer.writerow(['datetime', 'open', 'close', 'high', 'low', 'volume', 'turnover'])
+            writer.writerow(['datetime', 'open', 'close', 'high', 'low', 'volume', 'amount'])
             for row in rows:
                 writer.writerow(row)
     return hfq_path, org_path

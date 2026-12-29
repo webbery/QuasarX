@@ -260,7 +260,7 @@ struct RecentBars {
     double _prevClose = 0;
     double _factorLast = 0;    ///< 最新一根有效 bar 的 adj_close/close
     double _factorMedian = 0;  ///< 近端有效 bar 的中位数
-    double _turnRatio = 0;     ///< 近端 turnover/(volume*close) 中位数
+    double _amountRatio = 0;   ///< 近端 amount/(volume*close) 中位数
     int _samples = 0;
 };
 

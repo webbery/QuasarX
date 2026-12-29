@@ -10,8 +10,8 @@ HMMHandler (/v0/hmm) REST API 测试
 测试自行导入 DuckDB（行情按 symbol 逐个清理，不 DROP TABLE，避免波及其他用例的数据），
 日期窗口固定，保证可重现。
 
-注意：QuoteDB::importCsv 按**列位置**解析（datetime,open,close,high,low,volume,turnover），
-而 A_hfq CSV 的表头是 date,open,high,low,close,volume,amount,turn —— 直接导入会把
+注意：QuoteDB::importCsv 按**列位置**解析（datetime,open,close,high,low,volume,amount,turnover_rate），
+而 A_hfq CSV 的表头是 date,open,high,low,close,volume,amount,turnover_rate —— 直接导入会把
 close/high/low 读错位，所以导入前必须按表头名重排。
 
 用法：
@@ -38,7 +38,7 @@ END = "2024-12-31"
 STRATEGY_ID = "pytest_hmm"
 
 # QuoteDB::importCsv 期望的列顺序
-_IMPORT_COLUMNS = ["date", "open", "close", "high", "low", "volume", "turnover"]
+_IMPORT_COLUMNS = ["date", "open", "close", "high", "low", "volume", "amount", "turnover_rate"]
 
 
 # ============================================================
@@ -78,8 +78,8 @@ def _reorder_for_import(symbol: str) -> list:
     lines = path.read_text(encoding="utf-8").strip().split("\n")
     header = [c.strip() for c in lines[0].split(",")]
 
-    # A_hfq 用 turn 表示换手率，importCsv 第 7 列期望 turnover
-    alias = {"turn": "turnover", "datetime": "date"}
+    # A_hfq 里 amount=成交额、turnover_rate=换手率；importCsv 第 7 列要成交额、第 8 列要换手率
+    alias = {"datetime": "date"}
     normalized = [alias.get(c.lower(), c.lower()) for c in header]
 
     out = [",".join(_IMPORT_COLUMNS)]

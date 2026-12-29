@@ -135,7 +135,7 @@ KNOWN_PARAMS = {
 # 只给前端渲染用、服务端不读的 key。写错无害，不告警。
 DECORATIVE_PARAMS = {
     # 输入节点声明要输出哪些行情字段，服务端按 default_props 自己决定输出什么
-    "input": {"open", "close", "high", "low", "volume", "turnover"},
+    "input": {"open", "close", "high", "low", "volume", "amount"},
     # 合约类型由前端的 source 参数决定，节点上的 contract 服务端不读
     "execution": {"contract"},
     # 信号节点的标的来自上游（SignalNode 从上游节点收集 symbols），节点上的

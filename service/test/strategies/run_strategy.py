@@ -167,9 +167,9 @@ class StrategyRunner:
                 lines = f.read().strip().split("\n")
             if len(lines) < 2:
                 continue
-            # 补齐 turnover 列（如果缺失）
-            if "turnover" not in lines[0].lower():
-                lines = [lines[0] + ",turnover"] + [l + ",0" for l in lines[1:]]
+            # 补齐 amount（成交额）列（如果缺失）
+            if "amount" not in lines[0].lower():
+                lines = [lines[0] + ",amount"] + [l + ",0" for l in lines[1:]]
             try:
                 resp = requests.post(
                     f"{self.base_url}/v0/quote/data",

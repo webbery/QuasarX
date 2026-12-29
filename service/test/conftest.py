@@ -119,13 +119,13 @@ def upload_test_data(auth_api, is_backtest):
     success_count = 0
     fail_count = 0
 
-    def _ensure_turnover(lines):
-        """如果 CSV 只有 6 列，补齐 turnover 列"""
+    def _ensure_amount(lines):
+        """如果 CSV 只有 6 列，补齐 amount（成交额）列"""
         result = []
         for i, line in enumerate(lines):
             if i == 0:
-                if 'turnover' not in line.lower():
-                    result.append(line + ',turnover')
+                if 'amount' not in line.lower():
+                    result.append(line + ',amount')
                 else:
                     result.append(line)
             else:
@@ -142,13 +142,13 @@ def upload_test_data(auth_api, is_backtest):
             hfq_lines = f.read().strip().split('\n')
         if len(hfq_lines) < 2:
             return False
-        hfq_lines = _ensure_turnover(hfq_lines)
+        hfq_lines = _ensure_amount(hfq_lines)
 
         # org 数据：如果存在则读取，否则回退到 hfq（兼容无 org 数据的场景）
         if org_path and org_path.exists():
             with open(org_path, 'r') as f:
                 org_lines = f.read().strip().split('\n')
-            org_lines = _ensure_turnover(org_lines)
+            org_lines = _ensure_amount(org_lines)
         else:
             org_lines = hfq_lines
 
