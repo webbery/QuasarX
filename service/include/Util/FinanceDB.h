@@ -26,8 +26,7 @@ public:
     /// block"。这里按机器内存动态给：总内存的 20%，夹在 [256MB, 4GB]；线程取
     /// 核数的一半，夹在 [1, 4] —— 远程机器 CPU/内存规格不同，不写死绝对值。
     bool init(const String& db_dir, const String& db_filename) {
-        auto mem = getMemoryInfo();          // (已用 MB, 总量 MB)
-        double total_mb = mem.second;
+        double total_mb = getTotalMemoryMB();
         int max_memory_mb = total_mb > 0 ? static_cast<int>(total_mb * 0.20) : 512;
         max_memory_mb = std::max(256, std::min(max_memory_mb, 4096));
 

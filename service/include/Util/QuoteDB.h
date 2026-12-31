@@ -2,7 +2,10 @@
 #include "std_header.h"
 #include "Util/data.h"  // AdjType
 #include "Util/DuckDBBaseT.h"
+#include "Util/system.h"
+#include <algorithm>
 #include <mutex>
+#include <thread>
 
 struct QuoteBar {
     std::string symbol;       // "sh.510300"
@@ -18,6 +21,19 @@ struct QuoteBar {
 class QuoteDB : public DuckDBBaseT<QuoteDB> {
 public:
     static QuoteDB& instance();
+
+    /// 打开 quote.db，按机器内存动态设置缓冲池上限（总内存 30%，夹在 512MB~4GB）。
+    bool init(const std::string& db_dir, const std::string& db_filename) {
+        double total_mb = getTotalMemoryMB();
+        int max_memory_mb = total_mb > 0 ? static_cast<int>(total_mb * 0.30) : 512;
+        max_memory_mb = std::max(512, std::min(max_memory_mb, 4096));
+
+        unsigned hw = std::thread::hardware_concurrency();
+        if (hw == 0) hw = 2;
+        int threads = static_cast<int>(std::max(2u, std::min(4u, hw)));
+
+        return DuckDBBaseT<QuoteDB>::init(db_dir, db_filename, max_memory_mb, threads);
+    }
 
     // 一次性导入不复权(org) + 后复权(hfq)两份 CSV，合并后删除原数据再批量列式插入（插入并替换）
     // 两份 CSV 可为同一文件（此时原始列与 adj 列同值）

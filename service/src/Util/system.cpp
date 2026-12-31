@@ -1260,6 +1260,40 @@ std::pair<double, double> getMemoryInfo()
     return std::make_pair(memory_usage, total_mem);
 }
 
+double getTotalMemoryMB() {
+#ifdef __linux__
+    String result;
+    if (!RunCommand("free", result)) {
+        return 0.0;
+    }
+    std::istringstream iss(result);
+    String line;
+    while (std::getline(iss, line)) {
+        if (line.find("Mem:") == std::string::npos)
+            continue;
+
+        Vector<String> info;
+        split(line, info, " ");
+        if (info.size() < 3)
+            return 0.0;
+
+        // free 的 Mem: 行单位是 KB，折成 MB
+        try {
+            return std::stod(info[1]) / 1024.0;
+        } catch (...) {
+            return 0.0;
+        }
+    }
+#elif defined(_WIN32)
+    MEMORYSTATUSEX memstat;
+    memstat.dwLength = sizeof(memstat);
+    if (GlobalMemoryStatusEx(&memstat)) {
+        return static_cast<double>(memstat.ullTotalPhys) / (1024.0 * 1024.0);
+    }
+#endif
+    return 0.0;
+}
+
 double getProcessRSS() {
 #ifdef __linux__
     // 读 /proc/self/status 的 VmRSS 行，单位 kB → 转 MB
