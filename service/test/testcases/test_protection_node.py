@@ -17,6 +17,9 @@ ProtectionNode 集成测试 (L3)
 复用 metric_test_data/ 已有的标的数据（sz.900001 上涨、sz.900002 下跌），
 通过调整保护器参数来控制触发。
 
+紧急平仓契约按策略根级 trade_mode 分别断言（Current = 本 bar 收盘成交，
+NextTrade = 下一 bar 收盘成交），同一组用例跑两种模式。
+
 风控夹具由 node_test_data/generate_protection_data.py 生成，
 放在 node_test_data/protection/（与生成脚本一起进版本库）。
 
@@ -24,9 +27,11 @@ ProtectionNode 集成测试 (L3)
   pytest test_protection_node.py -v
 """
 
+import csv
+import functools
 import json
 import pytest
-from tool import load_strategy, run_backtest
+from tool import CSV_DATA_DIR, load_strategy, run_backtest
 
 
 # ============================================================
@@ -330,6 +335,51 @@ class TestNoTriggerWithNewStops:
 # 紧急平仓契约
 # ============================================================
 
+# 策略根级 trade_mode（strategy_builder 的 trade_mode → 服务端 StrategySubSystem）
+#   Current   —— 委托在本 bar 收盘价成交，成交时间戳记本 bar
+#   NextTrade —— 委托延到下一 bar 收盘成交，成交时间戳记下一 bar
+# 紧急平仓的成交价与成交时间都随该属性变化，契约断言必须按模式分别写。
+TRADE_MODE_CURRENT = "Current"
+TRADE_MODE_NEXT = "NextTrade"
+
+# 撮合用原始价序列（data/AStock）；复权价序列（data/A_hfq）是它的副本
+_ORG_DATA_DIR = CSV_DATA_DIR.parent / "AStock"
+
+
+def _trade_mode(strategy_json: str) -> str:
+    """读取策略根级 trade_mode，缺省 = Current（服务端行为）。"""
+    return json.loads(strategy_json).get("trade_mode", TRADE_MODE_CURRENT)
+
+
+@functools.lru_cache(maxsize=None)
+def _daily_closes(symbol: str) -> tuple:
+    """读该标的的日线收盘价序列（按 bar 顺序）。
+
+    定位"触发 bar 的下一根 bar"要用它：下跌行情收盘价严格单调，
+    能用触发价唯一定位到触发 bar 的行号，再取下一行。
+    """
+    for directory in (_ORG_DATA_DIR, CSV_DATA_DIR):
+        path = directory / f"{symbol}.csv"
+        if path.exists():
+            with open(path, newline="", encoding="utf-8") as handle:
+                return tuple(float(row["close"]) for row in csv.DictReader(handle))
+    raise FileNotFoundError(f"找不到 {symbol} 的日线数据（AStock / A_hfq 都没有）")
+
+
+def _bar_index(closes, price: float, tol: float = 1e-6) -> int:
+    """用收盘价定位 bar 序号（下跌行情严格单调 → 唯一命中）。"""
+    hits = [i for i, close in enumerate(closes) if abs(close - price) <= tol]
+    assert len(hits) == 1, f"收盘价 {price} 在日线里应唯一命中，实际命中 {hits}"
+    return hits[0]
+
+
+@pytest.mark.parametrize(
+    "fixture",
+    [
+        "stop_loss_protection_strategy.json",
+        "stop_loss_protection_nexttrade_strategy.json",
+    ],
+)
 class TestEmergencyCloseContract:
     """风控触发后的紧急平仓契约
 
@@ -337,31 +387,65 @@ class TestEmergencyCloseContract:
     （ExecuteNode.cpp:110-165：向 plan._items 追加 _isEmergencyClose 的 SELL 腿，
     置 plan._hasChanged，再交给 plan → signal 翻译），不再绕过执行计划。
 
-    下面锁住这条通道的可观测行为：平仓腿按触发 bar 的原始价成交、数量等于
-    持仓量、成交发生在触发之后。
+    成交口径随策略根级 trade_mode 变化，所以下面几条断言都按模式分别写：
+
+    | trade_mode | 成交基准价       | 成交时间戳          |
+    |------------|------------------|---------------------|
+    | Current    | 触发 bar 收盘价   | 触发 bar（同一时刻） |
+    | NextTrade  | 下一 bar 收盘价   | 下一 bar（晚于触发） |
+
+    数量口径与模式无关：平仓腿的数量等于触发时的持仓量。
     """
 
     @staticmethod
-    def _pair_events_with_sells(events, sells):
+    def _pair_events_with_sells(events, sells, trade_mode):
         """把保护事件与紧急平仓成交配对
 
-        事件 i 对应的平仓落在 (event[i].datetime, event[i+1].datetime] 区间内；
-        最后一个事件的区间是 (datetime, +∞)。返回 [(event, sell_or_None), ...]。
+        成交落在事件 bar 的哪一侧由 trade_mode 决定：
+          - Current：成交时间戳 == 事件时间戳 → 窗口左闭右开 [t, next_t)
+          - NextTrade：成交时间戳 == 下一根 bar → 窗口左开右闭 (t, next_t]
+
+        最后一个事件的窗口是 (datetime, +∞)。
+        返回 [(event, matched_sells), ...]。
         """
         pairs = []
         for index, event in enumerate(events):
             lower = event["datetime"]
             upper = events[index + 1]["datetime"] if index + 1 < len(events) else None
-            matched = [
-                sell for sell in sells
-                if sell[1] > lower and (upper is None or sell[1] <= upper)
-            ]
+            if trade_mode == TRADE_MODE_NEXT:
+                matched = [
+                    sell for sell in sells
+                    if sell[1] > lower and (upper is None or sell[1] <= upper)
+                ]
+            else:
+                matched = [
+                    sell for sell in sells
+                    if sell[1] >= lower and (upper is None or sell[1] < upper)
+                ]
             pairs.append((event, matched))
         return pairs
 
-    def test_emergency_close_filled_at_trigger_price(self, headers):
-        """紧急平仓按触发 bar 的价格成交"""
-        strategy = load_strategy("stop_loss_protection_strategy.json")
+    @staticmethod
+    def _expected_fill_price(event, trade_mode):
+        """紧急平仓的预期成交价
+
+        Current：触发 bar 收盘价（== event["current_price"]）
+        NextTrade：触发 bar 之后那根 bar 的收盘价
+        """
+        if trade_mode != TRADE_MODE_NEXT:
+            return event["current_price"]
+        closes = _daily_closes(event["symbol"])
+        index = _bar_index(closes, event["current_price"])
+        assert index + 1 < len(closes), (
+            f"{event['symbol']} 触发 bar 之后没有下一根 bar，"
+            f"trade_mode=NextTrade 时不应有平仓成交"
+        )
+        return closes[index + 1]
+
+    def test_emergency_close_filled_at_trigger_price(self, headers, fixture):
+        """紧急平仓按 trade_mode 约定的价格成交"""
+        strategy = load_strategy(fixture)
+        trade_mode = _trade_mode(strategy)
         result = run_backtest(strategy, headers)
 
         events = result.get("protection_events", [])
@@ -369,7 +453,7 @@ class TestEmergencyCloseContract:
         assert events, "下跌行情 + 5% 止损应产生触发事件"
 
         matched_count = 0
-        for event, matched in self._pair_events_with_sells(events, sells):
+        for event, matched in self._pair_events_with_sells(events, sells, trade_mode):
             assert len(matched) <= 1, (
                 f"触发 {event['type']}@{event['datetime']} 后应只有一笔平仓，"
                 f"实际 {len(matched)} 笔: {matched}"
@@ -379,15 +463,18 @@ class TestEmergencyCloseContract:
                 continue
             matched_count += 1
             sell = matched[0]
-            assert abs(sell[3] - event["current_price"]) < 1e-9, (
-                f"紧急平仓成交价 {sell[3]} 应等于触发价 {event['current_price']}"
+            expected = self._expected_fill_price(event, trade_mode)
+            assert abs(sell[3] - expected) < 1e-9, (
+                f"紧急平仓成交价 {sell[3]} 应等于 {expected}"
+                f"（trade_mode={trade_mode}，触发价 {event['current_price']}）"
             )
 
         assert matched_count > 0, "至少应有一笔紧急平仓成交可校验"
 
-    def test_emergency_close_closes_full_position(self, headers):
+    def test_emergency_close_closes_full_position(self, headers, fixture):
         """紧急平仓数量等于触发时的持仓量"""
-        strategy = load_strategy("stop_loss_protection_strategy.json")
+        strategy = load_strategy(fixture)
+        trade_mode = _trade_mode(strategy)
         result = run_backtest(strategy, headers)
 
         events = result.get("protection_events", [])
@@ -395,7 +482,7 @@ class TestEmergencyCloseContract:
         assert events, "下跌行情 + 5% 止损应产生触发事件"
 
         matched_count = 0
-        for event, matched in self._pair_events_with_sells(events, sells):
+        for event, matched in self._pair_events_with_sells(events, sells, trade_mode):
             if not matched:
                 continue
             matched_count += 1
@@ -406,9 +493,14 @@ class TestEmergencyCloseContract:
 
         assert matched_count > 0, "至少应有一笔紧急平仓成交可校验"
 
-    def test_emergency_close_executes_after_trigger(self, headers):
-        """紧急平仓成交发生在触发之后"""
-        strategy = load_strategy("stop_loss_protection_strategy.json")
+    def test_emergency_close_fill_timing(self, headers, fixture):
+        """紧急平仓成交与触发的先后关系符合 trade_mode 约定
+
+        Current：成交记在触发 bar 上（同一时刻成交）
+        NextTrade：成交记在触发之后的下一根 bar
+        """
+        strategy = load_strategy(fixture)
+        trade_mode = _trade_mode(strategy)
         result = run_backtest(strategy, headers)
 
         events = result.get("protection_events", [])
@@ -416,24 +508,32 @@ class TestEmergencyCloseContract:
         assert events, "下跌行情 + 5% 止损应产生触发事件"
 
         matched_count = 0
-        for event, matched in self._pair_events_with_sells(events, sells):
+        for event, matched in self._pair_events_with_sells(events, sells, trade_mode):
             if not matched:
                 continue
             matched_count += 1
             sell = matched[0]
-            assert sell[1] > event["datetime"], (
-                f"紧急平仓时间 {sell[1]} 应晚于触发时间 {event['datetime']}"
-            )
+            if trade_mode == TRADE_MODE_NEXT:
+                assert sell[1] > event["datetime"], (
+                    f"NextTrade 模式下紧急平仓时间 {sell[1]} 应晚于触发时间 "
+                    f"{event['datetime']}"
+                )
+            else:
+                assert sell[1] == event["datetime"], (
+                    f"Current 模式下紧急平仓应记在触发 bar 上："
+                    f"成交时间 {sell[1]} != 触发时间 {event['datetime']}"
+                )
 
         assert matched_count > 0, "至少应有一笔紧急平仓成交可校验"
 
-    def test_position_reopened_after_emergency_close(self, headers):
+    def test_position_reopened_after_emergency_close(self, headers, fixture):
         """紧急平仓之后会重新建仓（现状：清仓 + 照常轮动）
 
         这是当前实现的行为刻画。触发时 PortfolioNode 尚未看到风控状态，
         平仓由 ExecuteNode 追加平仓腿完成，下一根 bar 组合节点重新开仓。
         """
-        strategy = load_strategy("stop_loss_protection_strategy.json")
+        strategy = load_strategy(fixture)
+        trade_mode = _trade_mode(strategy)
         result = run_backtest(strategy, headers)
 
         events = result.get("protection_events", [])
@@ -441,7 +541,7 @@ class TestEmergencyCloseContract:
         buys = result.get("buy", [])
         assert events and sells and buys
 
-        pairs = self._pair_events_with_sells(events, sells)
+        pairs = self._pair_events_with_sells(events, sells, trade_mode)
         closed = [(event, sell) for event, matched in pairs for sell in matched]
         assert closed, "至少应有一笔紧急平仓成交"
 

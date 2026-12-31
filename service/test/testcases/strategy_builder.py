@@ -606,7 +606,7 @@ class StrategyBuilder:
 
     def __init__(self, strategy_id, name=None, *, version=1, description=None,
                  capital=None, backtest=None, source=None,
-                 reversal_mode=None, margin=None, root=None):
+                 reversal_mode=None, margin=None, trade_mode=None, root=None):
         self._id = strategy_id
         self._name = name if name is not None else strategy_id
         self._version = version
@@ -616,6 +616,9 @@ class StrategyBuilder:
         self._source = source
         self._reversal_mode = reversal_mode
         self._margin = margin
+        # 根级 trade_mode：Current = 委托在本 bar 收盘价成交，
+        # NextTrade = 延到下一 bar 收盘成交。None 表示不写该字段（服务端按 Current 处理）。
+        self._trade_mode = trade_mode
         self._root = dict(root or {})
         self._nodes = []
         self._edge_specs = []
@@ -725,6 +728,8 @@ class StrategyBuilder:
             envelope["reversal_mode"] = self._reversal_mode
         if self._margin is not None:
             envelope["margin"] = dict(self._margin)
+        if self._trade_mode is not None:
+            envelope["trade_mode"] = self._trade_mode
         envelope.update(self._root)
         envelope["nodes"] = nodes
         envelope["edges"] = edges

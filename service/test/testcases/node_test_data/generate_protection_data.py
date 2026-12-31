@@ -55,15 +55,20 @@ DISABLED_GUARDS = {
 }
 
 
-def _build(strategy_id, name, description, symbol, **guards):
-    """买入持有 + 单个风控器。guards 覆盖 DISABLED_GUARDS 里的某一项。"""
+def _build(strategy_id, name, description, symbol, trade_mode=None, **guards):
+    """买入持有 + 单个风控器。guards 覆盖 DISABLED_GUARDS 里的某一项。
+
+    trade_mode 是策略根级属性，决定委托在 t 还是 t+1 收盘成交：
+    None = 不写该字段（服务端按 Current 处理），"Current" / "NextTrade" 显式声明。
+    """
     protection_params = dict(DISABLED_GUARDS)
     protection_params.update(guards)
 
     return (StrategyBuilder(
                 strategy_id, name,
                 description=description,
-                backtest=dict(BACKTEST))
+                backtest=dict(BACKTEST),
+                trade_mode=trade_mode)
             .input("1", symbol=symbol)
             .signal("2", symbol, buy="true", sell="false")
             .portfolio("3", position_ratio=1.0)
@@ -76,13 +81,20 @@ def _build(strategy_id, name, description, symbol, **guards):
             .build())
 
 
-# 每个夹具：文件名 → (策略 id, 名称, 描述, 标的, 风控器参数)
+# 每个夹具：文件名 → (策略 id, 名称, 描述, 标的, 风控器参数[, trade_mode])
 FIXTURES = {
     "stop_loss_protection_strategy.json": (
         "test_stop_loss_protection", "风控测试_止损",
         "买入持有 + 5%止损保护（用于 ProtectionNode 验证）",
         DOWN_SYMBOL,
         {"stop_loss": {"enabled": True, "percent": 0.05}},
+    ),
+    "stop_loss_protection_nexttrade_strategy.json": (
+        "test_stop_loss_protection_nexttrade", "风控测试_止损_NextTrade",
+        "买入持有 + 5%止损保护 + trade_mode=NextTrade（T+1 收盘成交）",
+        DOWN_SYMBOL,
+        {"stop_loss": {"enabled": True, "percent": 0.05}},
+        "NextTrade",
     ),
     "take_profit_protection_strategy.json": (
         "test_take_profit_protection", "风控测试_止盈",
@@ -119,8 +131,11 @@ FIXTURES = {
 
 def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    for filename, (strategy_id, name, description, symbol, guards) in FIXTURES.items():
-        strategy = _build(strategy_id, name, description, symbol, **guards)
+    for filename, fixture in FIXTURES.items():
+        strategy_id, name, description, symbol, guards = fixture[:5]
+        trade_mode = fixture[5] if len(fixture) > 5 else None
+        strategy = _build(strategy_id, name, description, symbol,
+                          trade_mode=trade_mode, **guards)
         path = OUT_DIR / filename
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(strategy, handle, indent=2, ensure_ascii=False)
