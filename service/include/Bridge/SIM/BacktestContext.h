@@ -74,6 +74,10 @@ public:
     const QuoteInfo* getQuote(symbol_t symbol) const;
     void setQuote(symbol_t symbol, const QuoteInfo& quote);
 
+    // 策略交易方式：Current=信号日收盘成交，NextTrade=T+1 成交
+    TradeMode getTradeMode() const { return _tradeMode; }
+    void setTradeMode(TradeMode mode) { _tradeMode = mode; }
+
     // 订单队列（每个标的独立）
     boost::lockfree::queue<OrderInfo>* getOrCreateOrderQueue(symbol_t symbol);
     boost::lockfree::queue<OrderInfo>* getOrderQueue(symbol_t symbol);
@@ -289,6 +293,9 @@ private:
     // 当前 Bar 的报价（每个线程私有，无需锁）
     Map<symbol_t, QuoteInfo> _quotes;
     mutable std::mutex _quoteMtx;
+
+    // 策略交易方式（由策略 JSON 根路径 trade_mode 注入）
+    TradeMode _tradeMode = TradeMode::Current;
 
     // 订单队列（每个标的独立）
     Map<symbol_t, boost::lockfree::queue<OrderInfo>*> _orderQueues;

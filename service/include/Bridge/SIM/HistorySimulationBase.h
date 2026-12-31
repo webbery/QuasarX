@@ -94,6 +94,12 @@ public:
 
     double GetPrimitivePrice(symbol_t symbol, uint32_t index) const;
     double GetAdjPrice(symbol_t symbol, uint32_t index) const;
+
+    /// @brief 按策略 trade_mode 返回成交基准价。
+    /// Current   : 当前信号 bar 收盘价（curIndex - 1）
+    /// NextTrade : 下一根 bar 收盘价（curIndex）
+    double GetTradePrice(symbol_t symbol, const BacktestContext* context) const;
+
     int64_t GetPositionQuantity(symbol_t symbol) const;
 
     // === 合约信息查询 ===
@@ -178,7 +184,7 @@ protected:
 
     void matchOrders(BacktestContext* context, symbol_t symbol);
     bool OrderReport(BacktestContext* context, order_id id, const TradeReport& report);
-    TradeReport OrderMatch(const Order& order, const QuoteInfo& quote);
+    TradeReport OrderMatch(const Order& order, const QuoteInfo& quote, TradeMode mode);
     void Clear();
 
     /// @brief 把策略费率档案应用到回测上下文的成交费用

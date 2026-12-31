@@ -247,6 +247,19 @@ CostProfile FlowSubsystem::GetStrategyCostProfile(const String& strategy) const 
     return CostProfile{};
 }
 
+void FlowSubsystem::SetStrategyTradeMode(const String& strategy, TradeMode mode) {
+    _flows[strategy]._tradeMode = mode;
+    INFO("[FlowSubsystem] Strategy '{}' trade_mode set: {}", strategy, tradeModeName(mode));
+}
+
+TradeMode FlowSubsystem::GetStrategyTradeMode(const String& strategy) const {
+    auto it = _flows.find(strategy);
+    if (it != _flows.end()) {
+        return it->second._tradeMode;
+    }
+    return TradeMode::Current;
+}
+
 MarginHoldingCost FlowSubsystem::AccrueLiveMarginHoldingCost(
     const String& strategy,
     const Map<symbol_t, double>& closePrices,

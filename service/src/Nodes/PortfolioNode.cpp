@@ -199,11 +199,7 @@ NodeProcessResult PortfolioNode::Process(const String& strategy, DataContext& co
     if (isBacktest) {
         getQuotePrice = [histExchange, btContext](symbol_t symbol) -> double {
             if (!histExchange || !btContext) return 0.0;
-            uint32_t curIndex = btContext->getCurIndex(symbol);
-            if (curIndex > 0) {
-                return histExchange->GetPrimitivePrice(symbol, curIndex - 1);
-            }
-            return 0.0;
+            return histExchange->GetTradePrice(symbol, btContext);
         };
 
         getPositionQuantity = [histExchange](symbol_t symbol) -> int64_t {

@@ -113,6 +113,9 @@ public:
      */
     CostProfile GetStrategyCostProfile(const String& strategy) const;
 
+    void SetStrategyTradeMode(const String& strategy, TradeMode mode);
+    TradeMode GetStrategyTradeMode(const String& strategy) const;
+
     /**
      * @brief 启动实盘策略（K-bar 聚合驱动）
      */
@@ -396,6 +399,7 @@ private:
         // 策略费率档案（从 execution 节点的 commission/stampDuty/minFee/slippage 读取）。
         // 佣金率由档案派生（commissionRate()），不再单独存一份，避免两处数值漂移。
         CostProfile _costProfile;
+        TradeMode _tradeMode = TradeMode::Current;
         // 择时模块
         ITimingStrategy* _timing = nullptr;
 

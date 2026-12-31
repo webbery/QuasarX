@@ -483,22 +483,35 @@ bool HistorySimulationBase::ValidateSeriesAlignment(symbol_t symbol) const {
 
 // ============ 订单撮合 ============
 
-TradeReport HistorySimulationBase::OrderMatch(const Order& order, const QuoteInfo& quote) {
+TradeReport HistorySimulationBase::OrderMatch(const Order& order, const QuoteInfo& quote, TradeMode mode) {
     TradeReport report;
-    report._time = quote._time;
     report._quantity = order._volume;
     report._side = order._side;
     report._flag = order._flag;
 
-    double fillPrice = order._price;
-    if (_slippageModel && order._price > 0) {
-        SlippageContext ctx{order, quote, order._price};
+    double basePrice = order._price;
+    if (mode == TradeMode::NextTrade && quote._close > 0) {
+        basePrice = quote._close;
+    }
+    if (basePrice <= 0) {
+        basePrice = quote._close;
+    }
+
+    double fillPrice = basePrice;
+    if (_slippageModel && basePrice > 0) {
+        SlippageContext ctx{order, quote, basePrice};
         double slip = _slippageModel->calculate(ctx);
         if (order._side == 0) {
-            fillPrice = order._price + slip;
+            fillPrice = basePrice + slip;
         } else {
-            fillPrice = order._price - slip;
+            fillPrice = basePrice - slip;
         }
+    }
+
+    if (mode == TradeMode::NextTrade) {
+        report._time = quote._time;
+    } else {
+        report._time = order._time > 0 ? order._time : quote._time;
     }
     report._price = fillPrice;
     report._trade_amount = order._volume * fillPrice;
@@ -568,7 +581,7 @@ void HistorySimulationBase::matchOrders(BacktestContext* context, symbol_t symbo
 
     OrderInfo orderInfo;
     while (queue->pop(orderInfo)) {
-        TradeReport report = OrderMatch(orderInfo._order->_order, *quote);
+        TradeReport report = OrderMatch(orderInfo._order->_order, *quote, context->getTradeMode());
 
         context->addOrderReport(orderInfo._id, orderInfo._order);
 
@@ -641,6 +654,20 @@ run_id_t HistorySimulationBase::createBacktestContext(
 
     // 回测成交费用改读策略费率档案（execution 节点）
     ApplyStrategyCostProfile(context.get());
+
+    // 策略根级 trade_mode（Current / NextTrade）
+    {
+        TradeMode mode = TradeMode::Current;
+        if (_server) {
+            auto* strategySystem = _server->GetStrategySystem();
+            auto* flow = strategySystem ? strategySystem->GetFlowSubsystem() : nullptr;
+            if (flow) {
+                mode = flow->GetStrategyTradeMode(strategy_name);
+            }
+        }
+        context->setTradeMode(mode);
+        INFO("[TradeMode] strategy '{}' trade_mode={}", strategy_name, tradeModeName(mode));
+    }
 
     // 设置账本引用（资金统一管理）
     if (broker) {
@@ -1129,6 +1156,24 @@ double HistorySimulationBase::GetPrimitivePrice(symbol_t symbol, uint32_t index)
         index = org.size() - 1;
     }
     return org._close[index];
+}
+
+double HistorySimulationBase::GetTradePrice(symbol_t symbol, const BacktestContext* context) const {
+    if (!context) {
+        return 0.0;
+    }
+    uint32_t curIndex = context->getCurIndex(symbol);
+    if (context->getTradeMode() == TradeMode::NextTrade) {
+        auto it = _org_csvs.find(symbol);
+        if (it != _org_csvs.end() && curIndex >= it->second.size()) {
+            return 0.0;
+        }
+        return GetPrimitivePrice(symbol, curIndex);
+    }
+    if (curIndex == 0) {
+        return 0.0;
+    }
+    return GetPrimitivePrice(symbol, curIndex - 1);
 }
 
 double HistorySimulationBase::GetAdjPrice(symbol_t symbol, uint32_t index) const {

@@ -472,6 +472,29 @@ StrategyStatus StrategySubSystem::InitStrategy(const String& strategyName, const
 
     InitStrategy(strategyName, sorted_nodes);
 
+    // 根级 trade_mode: Current / NextTrade
+    {
+        TradeMode tradeMode = TradeMode::Current;
+        if (script.contains("trade_mode")) {
+            if (script["trade_mode"].is_string()) {
+                String raw = script["trade_mode"].get<String>();
+                String lowered = to_lower(raw);
+                if (lowered == "nexttrade") {
+                    tradeMode = TradeMode::NextTrade;
+                } else if (lowered == "current") {
+                    tradeMode = TradeMode::Current;
+                } else {
+                    WARN("[StrategySubSystem] Strategy '{}' unknown trade_mode '{}', fallback to Current",
+                         to_utf8(strategyName), raw);
+                }
+            } else {
+                WARN("[StrategySubSystem] Strategy '{}' trade_mode is not string, fallback to Current",
+                     to_utf8(strategyName));
+            }
+        }
+        _agentSystem->SetStrategyTradeMode(strategyName, tradeMode);
+    }
+
     // 配置滑点模型
     if (!slippageSources.empty() && slippageConfig.modelConfig.is_object()) {
         _handle->GetExchangeManager()->ConfigureSlippageModels(slippageSources, slippageConfig.modelConfig);

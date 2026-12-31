@@ -175,6 +175,16 @@ enum class RuningType {
     Shadow,       // 影子模式（只记录日志不下单）
 };
 
+// 策略根级 trade_mode：区分信号成交方式
+enum class TradeMode : char {
+    Current = 0,    // 当前交易日收盘价成交（默认）
+    NextTrade = 1,  // 延迟到下一交易日成交
+};
+
+inline const char* tradeModeName(TradeMode mode) {
+    return mode == TradeMode::NextTrade ? "NextTrade" : "Current";
+}
+
 // 交易元数据 - 使用位域优化内存
 struct alignas(8) TransactionMeta {
     uint32_t strategy_hash;    // 策略名称的std::hash值 (4字节)
