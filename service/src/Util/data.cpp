@@ -1272,16 +1272,18 @@ bool LoadMacroSeries(const String& db_path, const String& country,
                      Vector<MacroPoint>& out, String* err) {
     out.clear();
     const String key = macroSeriesKey(country, indicator, series_id);
-    FinanceDB::ScopedConnection conn(db_path + "/finance/finance.db");
-    if (!conn.valid()) {
+    auto& financeDB = FinanceDB::instance();
+    if (!financeDB.isInitialized() &&
+        !financeDB.init(db_path + "/finance", "finance.db")) {
         if (err) *err = "cannot open finance.db";
         return false;
     }
+    std::lock_guard<std::recursive_mutex> lock(financeDB.mtx());
     const String sql =
         "SELECT CAST(available_date AS VARCHAR), value FROM macro_data "
         "WHERE series_key = '" + escapeSqlLiteral(key) + "' ORDER BY available_date";
     duckdb_result res;
-    if (duckdb_query(conn.conn(), sql.c_str(), &res) != DuckDBSuccess) {
+    if (duckdb_query(financeDB.conn(), sql.c_str(), &res) != DuckDBSuccess) {
         duckdb_destroy_result(&res);
         if (err) *err = "macro query failed: " + key;
         return false;
@@ -1301,16 +1303,18 @@ bool LoadMacroSeries(const String& db_path, const String& country,
 
 bool LoadM2Yoy(const String& db_path, Vector<MacroPoint>& out, String* err) {
     out.clear();
-    FinanceDB::ScopedConnection conn(db_path + "/finance/finance.db");
-    if (!conn.valid()) {
+    auto& financeDB = FinanceDB::instance();
+    if (!financeDB.isInitialized() &&
+        !financeDB.init(db_path + "/finance", "finance.db")) {
         if (err) *err = "cannot open finance.db";
         return false;
     }
+    std::lock_guard<std::recursive_mutex> lock(financeDB.mtx());
     const String sql =
         "SELECT CAST(stat_date AS VARCHAR), CAST(available_date AS VARCHAR), value "
         "FROM macro_data WHERE series_key = 'china/m2' ORDER BY stat_date";
     duckdb_result res;
-    if (duckdb_query(conn.conn(), sql.c_str(), &res) != DuckDBSuccess) {
+    if (duckdb_query(financeDB.conn(), sql.c_str(), &res) != DuckDBSuccess) {
         duckdb_destroy_result(&res);
         if (err) *err = "macro query failed: china/m2";
         return false;
