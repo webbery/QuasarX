@@ -756,12 +756,18 @@ void BackTestHandler::post(const httplib::Request& req, httplib::Response& res) 
         profileJson["securities_lending_rate"] = profile.securitiesLendingRate();
         friction["profile"] = std::move(profileJson);
 
+        const double frictionTotal = friction["total"].get<double>();
+        const double frictionCommission = friction["commission"].get<double>();
+        const double frictionStampDuty = friction["stamp_duty"].get<double>();
+        const double frictionSlippage = friction["slippage"].get<double>();
+        const double frictionRatio = friction["ratio_to_capital"].get<double>();
+        const double frictionTradeCount = friction["trade_count"].get<double>();
+
         results["friction"] = std::move(friction);
         INFO("[Backtest] Friction: total={:.2f} commission={:.2f} stamp_duty={:.2f} slippage={:.2f} "
              "ratio={:.4f} trades={:.0f}",
-             friction["total"].get<double>(), friction["commission"].get<double>(),
-             friction["stamp_duty"].get<double>(), friction["slippage"].get<double>(),
-             friction["ratio_to_capital"].get<double>(), friction["trade_count"].get<double>());
+             frictionTotal, frictionCommission, frictionStampDuty, frictionSlippage,
+             frictionRatio, frictionTradeCount);
     }
 
     // === 11. 收集蒙特卡洛模拟路径数据（供前端可视化）===
