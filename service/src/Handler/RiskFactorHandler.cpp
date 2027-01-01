@@ -1,6 +1,8 @@
 #include "Handler/RiskFactorHandler.h"
 #include "server.h"
+#include "Data/DataPipeline.h"
 #include "Metric/SystemicCorrelation.h"
+#include "Util/QuoteDB.h"
 #include "Util/datetime.h"
 #include "Util/string_algorithm.h"
 #include "Util/system.h"
@@ -8,9 +10,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -124,15 +129,35 @@ enum class SystemicFailStage {
 std::mutex g_cache_mutex;
 std::unordered_map<std::string, std::shared_ptr<const CachedFactor>> g_cache;
 
+/// 行情库内这批标的的最新 bar 日期 (YYYY-MM-DD); 取不到返回空串
+std::string LatestBarDate(const std::vector<std::string>& symbols) {
+    auto& quoteDB = QuoteDB::instance();
+    if (!quoteDB.isInitialized() || symbols.empty()) return {};
+    std::set<std::string> wanted;
+    for (const std::string& sym : symbols) wanted.insert(toInternalSymbol(sym));
+
+    std::string latest;
+    for (const QuoteDB::SymbolTimeRange& range : quoteDB.getSymbolTimeRanges("stock_1d")) {
+        if (!wanted.count(get_symbol(range.symbol))) continue;
+        if (range.end_time.size() < 10) continue;
+        const std::string day = range.end_time.substr(0, 10);
+        if (day > latest) latest = day;
+    }
+    return latest;
+}
+
 std::string BuildCacheKey(const std::string& data_root, const std::vector<std::string>& symbols,
-                          const std::string& start_date, const std::string& end_date) {
+                          const std::string& start_date, const std::string& end_date,
+                          const std::string& data_version) {
     std::string key;
-    key.reserve(data_root.size() + symbols.size() * 10 + 64);
+    key.reserve(data_root.size() + symbols.size() * 10 + 96);
     key += data_root;
     key += '|';
     key += start_date;
     key += '|';
     key += end_date;
+    key += '|';
+    key += data_version;
     key += '|';
     key += std::to_string(kMaxStale);
     key += '|';
@@ -232,14 +257,86 @@ std::shared_ptr<const CachedFactor> LoadPersisted(const std::string& data_root,
     }
 }
 
+/// 从 quote.db 的 stock_1d 读收盘价, 按标的归组。
+/// start_date / end_date 为空表示该端不限; 收盘价优先取后复权 (adj_close),
+/// 没有则退回原始价。
+bool LoadCloseSeriesFromQuoteDb(const std::string& data_root,
+                                const std::vector<symbol_t>& symbols,
+                                const std::string& start_date,
+                                const std::string& end_date,
+                                std::vector<SystemicCloseSeries>& out,
+                                std::string* err) {
+    out.clear();
+    auto fail = [&](const std::string& msg) {
+        if (err) *err = msg;
+        return false;
+    };
+    if (symbols.empty()) return fail("标的列表为空");
+
+    auto& quoteDB = QuoteDB::instance();
+    if (!quoteDB.isInitialized() && !quoteDB.init(data_root + "/quote", "quote.db")) {
+        return fail("无法打开行情库: " + data_root + "/quote/quote.db");
+    }
+
+    const std::vector<QuoteBar> bars =
+        quoteDB.querySymbols("stock_1d", symbols, start_date, end_date);
+    if (bars.empty()) {
+        return fail("行情库 stock_1d 在查询窗口内没有日线 (start=" +
+                    (start_date.empty() ? std::string("不限") : start_date) + " end=" +
+                    (end_date.empty() ? std::string("不限") : end_date) + ")");
+    }
+
+    // 按入参顺序建槽位, 再逐行填入收盘价
+    std::map<std::string, size_t> slotOf;
+    out.resize(symbols.size());
+    for (size_t i = 0; i < symbols.size(); ++i) {
+        out[i]._symbol = symbols[i];
+        slotOf[get_symbol(symbols[i])] = i;
+    }
+
+    for (const QuoteBar& bar : bars) {
+        const auto slot = slotOf.find(bar.symbol);
+        if (slot == slotOf.end()) continue;
+        if (bar.datetime.size() < 10) continue;
+        const time_t raw = FromStr(bar.datetime.substr(0, 10), "%Y-%m-%d");
+        if (raw == static_cast<time_t>(-1)) continue;
+        const double close = bar.adj_close > 0.0 ? bar.adj_close : bar.close;
+        if (!std::isfinite(close)) continue;
+        out[slot->second]._closes[DateOnly(raw)] = close;
+    }
+    return true;
+}
+
 bool ComputeSystemic(const std::string& data_root, const std::vector<std::string>& symbols,
                      const std::string& start_date, const std::string& end_date,
                      FactorResult& out, SystemicFailStage* fail_stage, std::string* err) {
-    const std::string daily_dir = data_root + "/stock_hfq/daily";
+    // 未给起点时默认取最近 3 年
+    std::string window_start = start_date;
+    if (window_start.empty()) {
+        window_start = ToString(ShiftDay(Now(), -3 * 365), "%Y-%m-%d");
+    }
+
+    std::vector<symbol_t> db_symbols;
+    db_symbols.reserve(symbols.size());
+    for (const std::string& sym : symbols) {
+        const std::string internal = toInternalSymbol(sym);
+        if (internal.empty()) continue;
+        db_symbols.push_back(to_symbol(internal));
+    }
+
+    std::vector<SystemicCloseSeries> series;
+    std::string load_err;
+    if (!LoadCloseSeriesFromQuoteDb(data_root, db_symbols, window_start, end_date, series,
+                                    &load_err)) {
+        if (fail_stage) *fail_stage = SystemicFailStage::LoadPanel;
+        if (err) *err = load_err;
+        return false;
+    }
+
     SystemicPanel panel;
     String panel_err;
-    if (!load_systemic_panel(daily_dir, symbols, start_date, end_date, kMaxStale, kMinStocks,
-                             panel, &panel_err)) {
+    if (!build_systemic_panel(series, window_start, end_date, kMaxStale, kMinStocks, panel,
+                              &panel_err)) {
         if (fail_stage) *fail_stage = SystemicFailStage::LoadPanel;
         if (err) *err = std::string(panel_err.c_str());
         return false;
@@ -305,6 +402,7 @@ bool RiskFactorHandler::PrecomputeSystemic(const std::string& data_root,
                                            const std::vector<std::string>& symbols,
                                            const std::string& start_date,
                                            const std::string& end_date,
+                                           const std::string& target_day,
                                            std::string* err) {
     const std::vector<std::string> normalized = normalizeSymbols(symbols);
     auto fail = [&](const std::string& msg) {
@@ -318,10 +416,6 @@ bool RiskFactorHandler::PrecomputeSystemic(const std::string& data_root,
     if (!std::filesystem::exists(data_root)) {
         return fail("data directory not found: " + data_root);
     }
-    const std::string daily_dir = data_root + "/stock_hfq/daily";
-    if (!std::filesystem::exists(daily_dir)) {
-        return fail("daily bars directory not found: " + daily_dir);
-    }
 
     FactorResult result;
     std::string compute_err;
@@ -330,12 +424,21 @@ bool RiskFactorHandler::PrecomputeSystemic(const std::string& data_root,
         return fail(compute_err);
     }
 
+    // 序列末日期落后于目标交易日就不再发布
+    if (!target_day.empty() && !result._systemic.empty()) {
+        const std::string last_date = result._systemic.back().value("date", std::string());
+        if (!last_date.empty() && last_date < target_day) {
+            return fail("面板末日期 " + last_date + " 落后于目标交易日 " + target_day);
+        }
+    }
+
     auto entry = std::make_shared<CachedFactor>();
     entry->_model = std::move(result._model);
     entry->_systemic = std::move(result._systemic);
     entry->_expires = std::chrono::steady_clock::now() + kScheduledCacheTtl;
 
-    const std::string cache_key = BuildCacheKey(data_root, normalized, start_date, end_date);
+    const std::string cache_key =
+        BuildCacheKey(data_root, normalized, start_date, end_date, LatestBarDate(normalized));
     PutCache(cache_key, entry);
     SavePersisted(data_root, cache_key, *entry);
     return true;
@@ -467,32 +570,26 @@ void RiskFactorHandler::compute(const FactorParams& params, httplib::Response& r
                   "只有 " + std::to_string(symbols.size()) + " 只标的，"
                   "每日有效标的数不足 min_stocks=" + std::to_string(kMinStocks) +
                   "，每个交易日都会被剔除",
-                  "补足标的数量，或确认这些标的在 data/stock_hfq/daily 下都有日线",
+                  "补足标的数量，或确认这些标的在 quote.db 的 stock_1d 表里都有日线",
                   "GET /v0/index?action=constituents");
         return;
     }
 
     const std::string data_root = _server->GetConfig().GetDatabasePath();
-    const std::string daily_dir = data_root + "/stock_hfq/daily";
     if (!std::filesystem::exists(data_root)) {
         SendError(res, 503, "data directory not found: " + data_root,
-                  "server database path does not exist, stock_hfq/daily is unavailable",
-                  "set the correct database path in server config or create data/stock_hfq/daily",
-                  "GET /v0/risk/factor?action=systemic&symbol=600000.SH");
-        return;
-    }
-    if (!std::filesystem::exists(daily_dir)) {
-        SendError(res, 503, "daily bars directory not found: " + daily_dir,
-                  "load_systemic_panel reads {symbol}.csv from data/stock_hfq/daily",
-                  "download hfq daily CSV into data/stock_hfq/daily/",
+                  "server database path does not exist, quote.db is unavailable",
+                  "set the correct database path in server config",
                   "GET /v0/risk/factor?action=systemic&symbol=600000.SH");
         return;
     }
 
     const std::string start_date = params._startDate;
     const std::string end_date = params._endDate;
+    const std::string data_version = LatestBarDate(symbols);
 
-    const std::string cache_key = BuildCacheKey(data_root, symbols, start_date, end_date);
+    const std::string cache_key =
+        BuildCacheKey(data_root, symbols, start_date, end_date, data_version);
     std::shared_ptr<const CachedFactor> cached;
     {
         std::lock_guard<std::mutex> lock(g_cache_mutex);
@@ -501,6 +598,9 @@ void RiskFactorHandler::compute(const FactorParams& params, httplib::Response& r
             cached = it->second;
         }
     }
+
+    // 序列末日期相对最近一个已收盘交易日的滞后情况
+    const std::string target_day = DataPipeline::TargetTradingDay();
 
     auto fill_response = [&](const CachedFactor& factor) {
         nlohmann::json body;
@@ -511,6 +611,16 @@ void RiskFactorHandler::compute(const FactorParams& params, httplib::Response& r
             systemic.push_back(factor._systemic[i]);
         }
         body["systemic"] = std::move(systemic);
+        const std::string last_date =
+            factor._systemic.empty() ? std::string()
+                                     : factor._systemic.back().value("date", std::string());
+        const bool stale = !last_date.empty() && !target_day.empty() && last_date < target_day;
+        body["freshness"] = {
+            {"last_date", last_date},
+            {"target_date", target_day},
+            {"stale", stale},
+            {"lag_days", stale ? DaysBetween(last_date, target_day) : 0},
+        };
         if (action == "all") body["liquidity"] = nlohmann::json::array();
         res.status = 200;
         res.set_content(body.dump(), "application/json");
@@ -534,9 +644,8 @@ void RiskFactorHandler::compute(const FactorParams& params, httplib::Response& r
     if (!ComputeSystemic(data_root, symbols, start_date, end_date, result, &fail_stage,
                          &compute_err)) {
         if (fail_stage == SystemicFailStage::LoadPanel) {
-            SendError(res, 500, "load_systemic_panel failed", compute_err,
-                      "ensure each symbol has data/stock_hfq/daily/{symbol}.csv with header "
-                      "datetime,open,close,high,low,volume,amount,turnover_rate",
+            SendError(res, 500, "build_systemic_panel failed", compute_err,
+                      "确认 quote.db 的 stock_1d 表已导入这些标的, 且覆盖请求的日期区间",
                       "GET /v0/risk/factor?action=systemic&symbol=600000.SH");
         } else {
             SendError(res, 500, "estimate_score_driven failed", compute_err,

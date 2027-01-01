@@ -20,12 +20,21 @@ export interface SystemicPoint {
   n_stocks: number    // 当日有效样本数
 }
 
+/** 序列末日期相对最近已收盘交易日的滞后情况 */
+export interface SystemicFreshness {
+  last_date: string     // 序列末日期
+  target_date: string   // 最近一个已收盘交易日
+  stale: boolean        // 末日期落后于目标交易日
+  lag_days: number      // 落后天数
+}
+
 /** 涨跌统计卡片使用的系统性相关快照 */
 export interface SystemicFactorSnapshot {
   latest: SystemicPoint
   percentile1y: number  // 最新 ρ 在近一年窗口中的分位 0~100
   sampleSize: number    // 分位参照的样本数
   updatedAt: string
+  freshness?: SystemicFreshness | null
 }
 
 /** 系统性相关因子的加载状态 */

@@ -764,8 +764,12 @@ std::vector<QuoteDB::SymbolTimeRange> QuoteDB::getSymbolTimeRanges(const std::st
         SymbolTimeRange range;
         int64_t encoded = duckdb_value_int64(&db_result, 0, i);
         std::memcpy(&range.symbol, &encoded, sizeof(symbol_t));
-        range.start_time = duckdb_value_varchar(&db_result, 1, i);
-        range.end_time = duckdb_value_varchar(&db_result, 2, i);
+        char* start = duckdb_value_varchar(&db_result, 1, i);
+        range.start_time = start ? start : "";
+        if (start) duckdb_free(start);
+        char* end = duckdb_value_varchar(&db_result, 2, i);
+        range.end_time = end ? end : "";
+        if (end) duckdb_free(end);
         range.count = static_cast<int64_t>(duckdb_value_int64(&db_result, 3, i));
         result.push_back(std::move(range));
     }

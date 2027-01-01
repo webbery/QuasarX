@@ -57,9 +57,15 @@ struct SystemicFactorPoint {
 /// 截面加载结果: 逐日统计量 + 参与统计的标的数
 struct SystemicPanel {
     std::vector<SystemicDailyStat> _stats;   ///< 逐日截面统计量
-    std::vector<std::string> _symbols;       ///< 成功载入的标的
-    std::vector<std::string> _missing;       ///< 找不到文件的标的
+    std::vector<symbol_t> _symbols;           ///< 成功载入的标的
+    std::vector<symbol_t> _missing;           ///< 没有数据的标的
     int _min_stocks = 0;                     ///< 每日有效标的数下限 (不足则该日剔除)
+};
+
+/// 单只标的的收盘价序列: 交易日 → 后复权收盘价
+struct SystemicCloseSeries {
+    symbol_t _symbol;                  ///< 标的
+    std::map<time_t, double> _closes;  ///< 交易日 → 收盘价
 };
 
 /// logistic 函数 σ(x)
@@ -114,16 +120,14 @@ std::vector<SystemicFactorPoint> filter_systemic_series(const std::vector<System
 /// 由 q̂ 序列反推初始 log-odds (前 n_init 个观测的平均一致率)
 double initial_eta(const std::vector<double>& qhat, size_t n_init);
 
-/// 从 {data_dir}/{symbol}.csv 载入后复权收盘价, 逐日算截面统计量。
+/// 由各标的的收盘价序列装配截面面板, 逐日算截面统计量。
 ///
-/// 文件格式: 表头必须是 `datetime,open,close,high,low,volume,amount,turnover_rate`,
-/// close 取第 3 列 (col[2]) —— 与 tools/download_quote_bs.py 的输出一致。
+/// 输入由调用方提供(行情库读取), 本函数只做口径计算:
 /// 停牌日(该标的当日无行)按前值填充 => 收益 0; 连续停牌超过 max_stale 个交易日
 /// 视为退市, 不再前值填充。
 ///
 /// 失败时返回 false, 并把"原因 + 正确改法"写进 err。
-bool load_systemic_panel(const String& data_dir,
-                          const std::vector<String>& symbols,
+bool build_systemic_panel(const std::vector<SystemicCloseSeries>& series,
                           const String& start_date,
                           const String& end_date,
                           int max_stale,

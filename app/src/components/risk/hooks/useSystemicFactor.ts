@@ -7,7 +7,12 @@
 
 import { ref, computed, onMounted, onBeforeUnmount, onActivated } from 'vue'
 import axios from 'axios'
-import type { SystemicFactorSnapshot, SystemicFactorStatus, SystemicPoint } from '../types/risk'
+import type {
+  SystemicFactorSnapshot,
+  SystemicFactorStatus,
+  SystemicFreshness,
+  SystemicPoint,
+} from '../types/risk'
 
 /** 服务端每日定时算好后取值，这里留足超时 */
 const REQUEST_TIMEOUT = 180_000
@@ -38,12 +43,26 @@ function describeError(err: any): string {
   if (status === 401) return '未登录，无法读取系统性相关因子'
   if (status === 400) return `请求参数不合法：${detail || body?.fix || '未知错误'}`
   if (status === 503) {
-    if (detail.includes('stock_hfq')) return '服务端缺少复权日线数据（data/stock_hfq/daily）'
-    return `服务端数据未就绪：${detail || '数据目录缺失'}`
+    if (detail.includes('quote.db')) return '服务端行情库不可用（data/quote/quote.db）'
+    return `服务端数据未就绪：${detail || '行情库缺失'}`
   }
   if (status === 500) return `服务端计算失败：${detail || '未知错误'}`
   if (err?.code === 'ECONNABORTED') return '请求超时：全市场成分股首次计算约需 1 分钟'
   return detail || err?.message || '未知错误'
+}
+
+/** 校验服务端返回的滞后信息 */
+function parseFreshness(raw: any): SystemicFreshness | null {
+  if (!raw || typeof raw !== 'object') return null
+  const lastDate = typeof raw.last_date === 'string' ? raw.last_date : ''
+  if (!lastDate) return null
+  const lag = Number(raw.lag_days)
+  return {
+    last_date: lastDate,
+    target_date: typeof raw.target_date === 'string' ? raw.target_date : '',
+    stale: Boolean(raw.stale),
+    lag_days: Number.isFinite(lag) ? lag : 0,
+  }
 }
 
 export function useSystemicFactor() {
@@ -51,6 +70,7 @@ export function useSystemicFactor() {
   const status = ref<SystemicFactorStatus>('idle')
   const error = ref('')
   const updatedAt = ref('')
+  const freshness = ref<SystemicFreshness | null>(null)
 
   let inflight = false
   let initialized = false
@@ -72,6 +92,7 @@ export function useSystemicFactor() {
       percentile1y: window.length ? Math.round((notAbove / window.length) * 100) : 0,
       sampleSize: window.length,
       updatedAt: updatedAt.value,
+      freshness: freshness.value,
     }
   })
 
@@ -106,6 +127,7 @@ export function useSystemicFactor() {
         .sort((a: SystemicPoint, b: SystemicPoint) => a.date.localeCompare(b.date))
 
       series.value = parsed
+      freshness.value = parseFreshness(data?.freshness)
       updatedAt.value = new Date().toISOString()
       if (parsed.length) {
         status.value = 'ready'

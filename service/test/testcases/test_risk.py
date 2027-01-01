@@ -3,8 +3,9 @@
 
 范式同 test_cusum_api.py：Python 独立算期望值 → 调 API → 对比。
 
-- 合成 universe：36 只标的 × 90 个交易日写入 {data_root}/stock_hfq/daily/，
-  文件名 910001.SH.csv ~ 910036.SH.csv（避开真实标的），session 结束时删除。
+- 合成 universe：36 只标的 × 90 个交易日的日线经 /v0/quote/data 写入
+  quote.db 的 stock_1d 表，标的 910001.SH ~ 910036.SH（避开真实标的），
+  session 结束时逐个删除。
 - 收益结构：910001~910018 前 45 天 +1%、后 45 天 -1%（覆盖奇偶规则）；
   910019~910036 奇号 +1%、偶号 -1%。因此每日涨跌家数完全可预测：
   前 45 天 U=27/D=9，后 45 天 U=9/D=27（M=36），B=(U-D)/M=±0.5。
@@ -33,8 +34,6 @@ urllib3.disable_warnings()
 sys.path.insert(0, str(Path(__file__).parent))
 from tool import (  # noqa: E402
     BASE_URL,
-    SERVICE_ROOT,
-    _resolve_data_dir,
     get_auth_token,
 )
 
@@ -131,8 +130,8 @@ def _build_universe():
     return days, closes
 
 
-def _write_csv(path: Path, days: List[date], closes: List[float], volume: int) -> None:
-    """表头与列序: datetime,open,close,high,low,volume,amount（close 第 3 列）。
+def _csv_lines(days: List[date], closes: List[float], volume: int) -> List[str]:
+    """日线 CSV 行（含表头）: datetime,open,close,high,low,volume,amount。
 
     open 用前收盘，high/low 覆盖 open 与 close，保证 OHLC 自洽。
     """
@@ -147,7 +146,13 @@ def _write_csv(path: Path, days: List[date], closes: List[float], volume: int) -
             f"{volume},{int(close * volume)}"
         )
         prev_close = close
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return lines
+
+
+def _to_internal(symbol: str) -> str:
+    """910001.SH → sh.910001"""
+    code, _, market = symbol.partition(".")
+    return f"{market.lower()}.{code}"
 
 
 def _compute_expected(days: List[date], closes: Dict[str, List[float]]) -> Dict[str, dict]:
@@ -179,21 +184,37 @@ def _compute_expected(days: List[date], closes: Dict[str, List[float]]) -> Dict[
 
 
 @pytest.fixture(scope="session")
-def synthetic_universe():
-    """生成 24 只合成标的 × 90 个交易日的日线 CSV，yield 期望值，teardown 删除。"""
-    daily_dir = _resolve_data_dir() / "stock_hfq" / "daily"
-    print(f"[risk-factor] 数据根 {daily_dir}（SERVICE_ROOT={SERVICE_ROOT}）")
-    daily_dir.mkdir(parents=True, exist_ok=True)
+def synthetic_universe(auth_token):
+    """把 36 只合成标的 × 90 个交易日的日线写进 quote.db，yield 期望值，teardown 删除。"""
+    if auth_token is None:
+        pytest.skip(f"服务不可用（{BASE_URL} 登录失败）")
 
+    headers = {"Authorization": auth_token} if auth_token else {}
     days, closes = _build_universe()
-    created: List[Path] = []
+    created: List[str] = []
     try:
         for idx, symbol in enumerate(SYMBOLS):
-            path = daily_dir / f"{symbol}.csv"
-            _write_csv(path, days, closes[symbol], volume=1_000_000 + idx * 10_000)
-            created.append(path)
+            lines = _csv_lines(days, closes[symbol], volume=1_000_000 + idx * 10_000)
+            internal = _to_internal(symbol)
+            resp = requests.post(
+                f"{BASE_URL}/v0/quote/data",
+                json={
+                    "action": "import",
+                    "table": "stock_1d",
+                    "symbol": internal,
+                    "data": lines,
+                    "data_hfq": lines,
+                },
+                headers=headers,
+                verify=VERIFY_SSL,
+                timeout=TIMEOUT,
+            )
+            assert resp.status_code == 200, (
+                f"[risk-factor] 写 {symbol} 进 quote.db 失败: "
+                f"HTTP {resp.status_code}: {resp.text[:300]}"
+            )
+            created.append(internal)
         yield {
-            "data_dir": daily_dir,
             "symbols": SYMBOLS,
             "symbol_param": ",".join(SYMBOLS),
             "days": days,
@@ -203,10 +224,16 @@ def synthetic_universe():
             "end": int(calendar.timegm((days[-1] + timedelta(days=3)).timetuple())),
         }
     finally:
-        for path in created:
+        for internal in created:
             try:
-                path.unlink()
-            except FileNotFoundError:
+                requests.delete(
+                    f"{BASE_URL}/v0/quote",
+                    params={"table": "stock_1d", "symbol": internal},
+                    headers=headers,
+                    verify=VERIFY_SSL,
+                    timeout=TIMEOUT,
+                )
+            except Exception:
                 pass
 
 
@@ -334,8 +361,7 @@ def _matched_dates(universe, rows):
             f"仅 {len(matched)} 个交易日能与合成 universe 对齐（要求 >=30 且 "
             f"n_stocks=={m}）。API 前几行(date,n_stocks,up,down): {api_sample}；"
             f"Python 期望前几行(date,up,down): {exp_sample}。常见原因: 服务端没有从 "
-            f"{{data_root}}/stock_hfq/daily 读取合成 CSV、close 不是第 3 列、"
-            f"或 symbol 过滤未生效。"
+            f"quote.db 的 stock_1d 读取合成日线、或 symbol 过滤未生效。"
         )
     return by_date, matched
 

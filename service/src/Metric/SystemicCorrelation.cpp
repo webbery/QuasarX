@@ -8,7 +8,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
-#include <fstream>
 #include <limits>
 #include <map>
 #include <numbers>
@@ -31,21 +30,6 @@ double Clamp(double v, double lo, double hi) {
 }
 
 std::string ToStd(const String& s) { return std::string(s.c_str()); }
-
-std::vector<std::string> SplitCsv(const std::string& line) {
-    std::vector<std::string> out;
-    std::string cur;
-    for (char ch : line) {
-        if (ch == ',') {
-            out.push_back(trim(cur));
-            cur.clear();
-        } else if (ch != '\r' && ch != '\n') {
-            cur.push_back(ch);
-        }
-    }
-    out.push_back(trim(cur));
-    return out;
-}
 
 // 只接受 YYYY-MM-DD; 统一用本地时区零点转 time_t, 保证同进程内比较与 start/end
 // 过滤口径一致.
@@ -214,11 +198,6 @@ ParamPoint RunNelderMead(const std::vector<double>& qhat, const std::vector<doub
     }
     return simplex[0];
 }
-
-struct ParsedSymbol {
-    std::string _name;
-    std::map<time_t, double> _closes;
-};
 
 // 每个标的沿并集日期轴走一遍: 记录上次收盘价与上次有行的位置, 用来区分
 // "短期停牌(前值填充)" 和 "超过 max_stale 的退市".
@@ -422,9 +401,9 @@ std::vector<SystemicFactorPoint> filter_systemic_series(const std::vector<System
     return points;
 }
 
-bool load_systemic_panel(const String& data_dir, const std::vector<String>& symbols,
-                         const String& start_date, const String& end_date, int max_stale,
-                         int min_stocks, SystemicPanel& out, String* err) {
+bool build_systemic_panel(const std::vector<SystemicCloseSeries>& series,
+                          const String& start_date, const String& end_date, int max_stale,
+                          int min_stocks, SystemicPanel& out, String* err) {
     out = SystemicPanel{};
     out._min_stocks = min_stocks;
 
@@ -443,7 +422,7 @@ bool load_systemic_panel(const String& data_dir, const std::vector<String>& symb
             return fail("start_date 无法解析: " + ToStd(start_date),
                         "日期轴按 YYYY-MM-DD 的字典序/时间戳比较, 否则过滤条件静默失效",
                         "把 start_date 改成 YYYY-MM-DD, 或传空串表示不限",
-                        "load_systemic_panel(dir, syms, \"2010-01-01\", \"2020-12-31\", 5, 30, panel, &err)");
+                        "build_systemic_panel(series, \"2010-01-01\", \"2020-12-31\", 5, 30, panel, &err)");
         }
         has_start = true;
     }
@@ -452,71 +431,35 @@ bool load_systemic_panel(const String& data_dir, const std::vector<String>& symb
             return fail("end_date 无法解析: " + ToStd(end_date),
                         "日期轴按 YYYY-MM-DD 的字典序/时间戳比较, 否则过滤条件静默失效",
                         "把 end_date 改成 YYYY-MM-DD, 或传空串表示不限",
-                        "load_systemic_panel(dir, syms, \"2010-01-01\", \"2020-12-31\", 5, 30, panel, &err)");
+                        "build_systemic_panel(series, \"2010-01-01\", \"2020-12-31\", 5, 30, panel, &err)");
         }
         has_end = true;
     }
     if (max_stale < 0) max_stale = 0;
 
-    std::vector<ParsedSymbol> parsed;
-    parsed.reserve(symbols.size());
+    std::vector<const SystemicCloseSeries*> parsed;
+    parsed.reserve(series.size());
     std::set<time_t> date_axis;
-    const std::string dir = ToStd(data_dir);
 
-    for (const String& symbol : symbols) {
-        if (symbol.empty()) continue;
-        const std::string sym = ToStd(symbol);
-        const std::string path = dir + "/" + sym + ".csv";
-        std::ifstream in(path);
-        if (!in.is_open()) {
-            out._missing.push_back(symbol);
-            continue;
-        }
-        std::string header_line;
-        if (!std::getline(in, header_line)) {
-            out._missing.push_back(symbol);
-            continue;
-        }
-        const std::vector<std::string> header = SplitCsv(header_line);
-        if (header.size() < 3 || header[0] != "datetime" || header[2] != "close") {
-            return fail("文件 " + path + " 表头不符合约定",
-                        "收盘价固定取第 3 列 (col[2]), 表头错位会把 open/volume 当成 close",
-                        "把表头改成 datetime,open,close,high,low,volume,amount,turnover_rate",
-                        "python tools/download_quote_bs.py --symbol " + sym);
-        }
-
-        ParsedSymbol ps;
-        ps._name = sym;
-        std::string line;
-        while (std::getline(in, line)) {
-            if (line.empty()) continue;
-            const std::vector<std::string> cols = SplitCsv(line);
-            if (cols.size() < 3) continue;
-            time_t dt = 0;
-            if (!ParseDateToken(cols[0], dt)) continue;
-            char* endp = nullptr;
-            const double close = std::strtod(cols[2].c_str(), &endp);
-            if (endp == cols[2].c_str() || !std::isfinite(close)) continue;
-            ps._closes[dt] = close;
-            date_axis.insert(dt);
-        }
+    for (const SystemicCloseSeries& ps : series) {
         if (ps._closes.empty()) {
-            out._missing.push_back(symbol);
+            out._missing.push_back(ps._symbol);
             continue;
         }
-        out._symbols.push_back(symbol);
-        parsed.push_back(std::move(ps));
+        out._symbols.push_back(ps._symbol);
+        for (const auto& kv : ps._closes) date_axis.insert(kv.first);
+        parsed.push_back(&ps);
     }
 
     if (parsed.empty()) {
-        return fail("所有标的的 " + dir + "/{symbol}.csv 都没有载入成功",
-                    "找不到文件或文件里没有可用的 datetime/close 行, 日期轴无从构建",
-                    "检查 data_dir 与 symbol 后缀(交易所后缀形如 .SH/.SZ), 先用单个标的手动验证",
-                    "load_systemic_panel(\"data/quotes\", {\"600000.SH\"}, \"\", \"\", 5, 30, panel, &err)");
+        return fail("所有标的都没有可用的收盘价, 日期轴无从构建",
+                    "行情库里查不到这些标的的日线, 或查询窗口内一条 bar 都没有",
+                    "确认 quote.db 的 stock_1d 表已导入这些标的, 且 start/end 覆盖有数据的时段",
+                    "build_systemic_panel(series, \"\", \"\", 5, 30, panel, &err)");
     }
 
     std::vector<CarryState> states(parsed.size());
-    for (size_t i = 0; i < parsed.size(); ++i) states[i]._closes = &parsed[i]._closes;
+    for (size_t i = 0; i < parsed.size(); ++i) states[i]._closes = &parsed[i]->_closes;
 
     std::vector<double> returns(parsed.size(), kNaN);
     long day_index = -1;
@@ -558,8 +501,8 @@ bool load_systemic_panel(const String& data_dir, const std::vector<String>& symb
         return fail("没有产生任何有效交易日统计",
                     "所有交易日都被 min_stocks=" + std::to_string(min_stocks) +
                         "、start_date/end_date 或退市判定过滤掉了",
-                    "降低 min_stocks、放宽日期区间, 或确认 data_dir 下标的文件覆盖目标时段",
-                    "load_systemic_panel(\"data/quotes\", syms, \"\", \"\", 10, 10, panel, &err)");
+                    "降低 min_stocks、放宽日期区间, 或确认行情库覆盖目标时段",
+                    "build_systemic_panel(series, \"\", \"\", 10, 10, panel, &err)");
     }
     return true;
 }

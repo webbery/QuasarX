@@ -15,10 +15,12 @@ public:
     virtual void post(const httplib::Request& req, httplib::Response& res);
 
     /// 预计算系统性相关 ρ 并更新缓存
+    /// target_day 非空时校验序列末日期不早于该交易日, 落后则失败
     static bool PrecomputeSystemic(const std::string& data_root,
                                    const std::vector<std::string>& symbols,
                                    const std::string& start_date,
                                    const std::string& end_date,
+                                   const std::string& target_day = "",
                                    std::string* err = nullptr);
 
 private:

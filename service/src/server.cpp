@@ -1528,76 +1528,6 @@ Vector<symbol_t> ParseIndexConstituentsCsv(const String& csv_path) {
     return result;
 }
 
-void ExportSystemicDailyCsv(const String& dbPath, const Vector<symbol_t>& symbols,
-                            const String& endDay) {
-    auto& quoteDB = QuoteDB::instance();
-    if (!quoteDB.isInitialized()) {
-        WARN("[DataRefresh] QuoteDB 未初始化，跳过系统性因子日线导出");
-        return;
-    }
-    const String dir = dbPath + "/stock_hfq/daily";
-    std::error_code ec;
-    std::filesystem::create_directories(dir, ec);
-    String startDay;
-    if (!endDay.empty()) {
-        const time_t end = FromStr(endDay, "%Y-%m-%d");
-        if (end != static_cast<time_t>(-1)) {
-            startDay = ToString(ShiftDay(end, -3 * 365), "%Y-%m-%d");
-        }
-    }
-
-    int written = 0;
-    int empty = 0;
-    int failed = 0;
-    for (const auto& sym : symbols) {
-        if (is_etf(sym)) continue;
-        const String internal = get_symbol(sym);
-        const String external = toExternalSymbol(internal);
-        if (external.empty()) continue;
-        auto bars = quoteDB.query("stock_1d", internal, startDay, "", 1 << 30);
-        if (bars.empty()) {
-            ++empty;
-            continue;
-        }
-        const String finalPath = dir + "/" + external + ".csv";
-        const String tmpPath = finalPath + ".tmp";
-        std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
-        if (!ofs.is_open()) {
-            ++failed;
-            continue;
-        }
-        ofs.precision(15);
-        ofs << "datetime,open,close,high,low,volume,amount,turnover_rate\n";
-        for (const auto& bar : bars) {
-            String dt = bar.datetime.size() >= 10 ? bar.datetime.substr(0, 10) : bar.datetime;
-            if (dt.empty()) continue;
-            const double o = bar.adj_open > 0 ? bar.adj_open : bar.open;
-            const double c = bar.adj_close > 0 ? bar.adj_close : bar.close;
-            const double h = bar.adj_high > 0 ? bar.adj_high : bar.high;
-            const double l = bar.adj_low > 0 ? bar.adj_low : bar.low;
-            ofs << dt << ',' << o << ',' << c << ',' << h << ',' << l << ','
-                << bar.volume << ',' << bar.amount << ',' << bar.turnover_rate << '\n';
-        }
-        ofs.close();
-        if (!ofs) {
-            ++failed;
-            std::filesystem::remove(tmpPath, ec);
-            continue;
-        }
-        std::filesystem::remove(finalPath, ec);
-        std::filesystem::rename(tmpPath, finalPath, ec);
-        if (ec) {
-            ++failed;
-            WARN("[DataRefresh] 导出 {} 日线失败: {}", external, ec.message());
-            std::filesystem::remove(tmpPath, ec);
-        } else {
-            ++written;
-        }
-    }
-    INFO("[DataRefresh] 系统性因子日线导出: 写入 {} 个, 无数据 {} 个, 失败 {} 个 -> {}",
-         written, empty, failed, dir);
-}
-
 }  // namespace
 
 Vector<symbol_t> Server::CollectStrategySymbols() {
@@ -1657,11 +1587,9 @@ Vector<symbol_t> Server::CollectIndexConstituentSymbols() {
     return symbols;
 }
 
-Vector<symbol_t> Server::CollectQuoteSymbols(Vector<symbol_t>* strategySymbols,
-                                             Vector<symbol_t>* indexSymbols) {
+Vector<symbol_t> Server::CollectQuoteSymbols(Vector<symbol_t>* strategySymbols) {
     const Vector<symbol_t> indexSyms = CollectIndexConstituentSymbols();
     const Vector<symbol_t> strategySyms = CollectStrategySymbols();
-    if (indexSymbols) *indexSymbols = indexSyms;
     if (strategySymbols) *strategySymbols = strategySyms;
 
     Vector<symbol_t> result;
@@ -2032,8 +1960,7 @@ void Server::RunQuoteRefresh(const String& targetDay) {
     String quoteDir = dbPath + "/quote";
 
     Vector<symbol_t> strategySymbols;
-    Vector<symbol_t> indexSymbols;
-    Vector<symbol_t> symbols = CollectQuoteSymbols(&strategySymbols, &indexSymbols);
+    Vector<symbol_t> symbols = CollectQuoteSymbols(&strategySymbols);
     if (symbols.empty()) {
         WARN("[DataRefresh] 没有待刷新标的，跳过行情刷新");
         return;
@@ -2045,7 +1972,6 @@ void Server::RunQuoteRefresh(const String& targetDay) {
     // 远大于并行省下的那点时间（历史上有过 OOM）。
     static const char* kFreqs[] = {"daily", "5m", "15m", "30m", "60m"};
     bool allOk = true;
-    bool dailyOk = false;
 
     for (const char* freq : kFreqs) {
         const bool isDaily = String(freq) == "daily";
@@ -2073,11 +1999,6 @@ void Server::RunQuoteRefresh(const String& targetDay) {
         });
 
         if (n < 0) allOk = false;
-        if (isDaily && n >= 0) dailyOk = true;
-    }
-
-    if (dailyOk && !indexSymbols.empty()) {
-        ExportSystemicDailyCsv(dbPath, indexSymbols, targetDay);
     }
 
     if (allOk) {
@@ -2347,7 +2268,7 @@ void Server::RunSystemicFactorRefresh(const String& targetDay) {
 
     std::string err;
     const bool ok = RiskFactorHandler::PrecomputeSystemic(
-        _config->GetDatabasePath(), symbols, "", "", &err);
+        _config->GetDatabasePath(), symbols, "", "", targetDay, &err);
     if (!ok) {
         String msg = fmt::format("系统性相关 ρ 计算失败: {}", err);
         WARN("[SystemicFactor] {}", msg);

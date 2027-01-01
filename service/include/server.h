@@ -368,9 +368,8 @@ private:
     Vector<symbol_t> CollectIndexConstituentSymbols();
 
     /// 标的收集函数：合并「上证指数成份股（排除 B 股）」与「策略池标的」并去重。
-    /// strategySymbols / indexSymbols 非空时分别回填两个子集，供更新函数按频率使用。
-    Vector<symbol_t> CollectQuoteSymbols(Vector<symbol_t>* strategySymbols = nullptr,
-                                         Vector<symbol_t>* indexSymbols = nullptr);
+    /// strategySymbols 非空时回填策略池子集，供分钟级频率使用。
+    Vector<symbol_t> CollectQuoteSymbols(Vector<symbol_t>* strategySymbols = nullptr);
 
     /// 刷新融资融券（可做空）标的名单：拉 tools/fetch_shortable_stocks.py 并全量重写
     /// FinanceDB::margin_stock。由 Schedules 在每周六的日终时点调用。

@@ -39,6 +39,7 @@
         <div class="card-sub">
           上涨 / 下跌
           <span v-if="latestDate" class="sub-date">· {{ latestDate }}</span>
+          <span v-if="staleLag > 0" class="sub-stale">滞后 {{ staleLag }} 天</span>
         </div>
 
         <!-- 系统性相关 ρ -->
@@ -136,6 +137,10 @@ const rhoLabel = computed(() => levelToLabel(rhoLevel.value))
 const rhoLevelPct = computed(() => `${(rhoLevel.value * 100).toFixed(1)}%`)
 const percentile1y = computed(() => systemic.value?.percentile1y ?? 0)
 const latestDate = computed(() => systemic.value?.latest.date ?? '')
+const staleLag = computed(() => {
+  const freshness = systemic.value?.freshness
+  return freshness?.stale ? freshness.lag_days : 0
+})
 
 // 市场情绪指数
 const sentiment = computed(() => props.data.sentiment ?? null)
@@ -253,6 +258,11 @@ onBeforeUnmount(() => {
 
   .sub-date {
     opacity: 0.75;
+  }
+
+  .sub-stale {
+    margin-left: 6px;
+    color: #ff8a80;
   }
 
   .up {
