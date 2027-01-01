@@ -11,7 +11,7 @@ const STRATEGY_SCRIPT_VERSION = 1
  * 流程图保存/加载 composable
  * 处理策略和版本的保存、加载、创建等操作
  */
-export function useFlowSaveLoad(state, operations, strategyCapitalRef = null) {
+export function useFlowSaveLoad(state, operations, strategyCapitalRef = null, strategySlippageRef = null) {
   const {
     getNodes,
     getEdges,
@@ -327,6 +327,17 @@ export function useFlowSaveLoad(state, operations, strategyCapitalRef = null) {
       if (strategyCapitalRef && typeof finalFlowData.capital === 'number' && finalFlowData.capital > 0) {
         strategyCapitalRef.value = finalFlowData.capital
         console.info(`[loadVersionFromHistory] 恢复本金配置：${finalFlowData.capital}`)
+      }
+
+      // 恢复滑点配置（取执行节点的固定滑点）
+      if (strategySlippageRef) {
+        const execNode = (finalFlowData.nodes || []).find(n => n.data?.nodeType === 'execution')
+        const execParams = execNode?.data?.params || {}
+        const slippage = execParams.slippage?.value ?? execParams['固定滑点']?.value
+        if (typeof slippage === 'number' && Number.isFinite(slippage)) {
+          strategySlippageRef.value = slippage
+          console.info(`[loadVersionFromHistory] 恢复滑点配置：${slippage}`)
+        }
       }
 
       // 添加节点

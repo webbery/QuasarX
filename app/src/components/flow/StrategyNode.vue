@@ -494,8 +494,8 @@ const updateParam = (paramKey: string, newValue: any) => {
     if (paramKey === 'slippageModel' && props.node.data.nodeType === 'execution') {
         const useImpact = newValue === 1
         const params = props.node.data.params
-        // 固定滑点 vs 冲击滑点互斥显示
-        params.slippage.visible = !useImpact
+        // 固定滑点由顶部配置栏统一设置，节点内不展示；冲击滑点参数按模型显隐
+        if (params.slippage) params.slippage.visible = false
         params.slippageBase.visible = useImpact
         params.slippageImpactK.visible = useImpact
         params.slippageAlpha.visible = useImpact
@@ -542,7 +542,7 @@ onMounted(() => {
     if (props.node.data.nodeType === 'execution') {
         const params = props.node.data.params
         const useImpact = params.slippageModel?.value === 1
-        if (params.slippage) params.slippage.visible = !useImpact
+        if (params.slippage) params.slippage.visible = false
         if (params.slippageBase) params.slippageBase.visible = useImpact
         if (params.slippageImpactK) params.slippageImpactK.visible = useImpact
         if (params.slippageAlpha) params.slippageAlpha.visible = useImpact

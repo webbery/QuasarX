@@ -14,6 +14,18 @@
             :value="backtestRange"
             @update="updateBacktestRange"
           />
+          <label class="config-label">滑点</label>
+          <span class="slippage-input-wrapper">
+            <input
+              v-model.number="strategySlippage"
+              type="number"
+              class="slippage-input"
+              min="0"
+              max="0.01"
+              step="0.0001"
+              title="固定比例滑点率（比例值，如 0.0005 表示 0.05%）；执行节点使用「固定比例」滑点模型时生效"
+            />
+          </span>
           <label class="config-label" style="margin-left: 8px;">本金</label>
           <span class="capital-input-wrapper">
             <span class="capital-prefix">¥</span>
@@ -171,8 +183,39 @@ const backtestRange = ref(['2020-01-01', '2025-12-31'])
 // 策略本金配置
 const strategyCapital = ref(1000000)
 
-// 初始化 saveLoad（传入 strategyCapital 供版本保存/加载使用）
-const saveLoad = useFlowSaveLoad(state, operations, strategyCapital)
+// 滑点配置（顶部配置栏统一设置，映射到执行节点的固定滑点参数）
+const strategySlippage = ref(0)
+
+const SLIPPAGE_MIN = 0
+const SLIPPAGE_MAX = 0.01
+
+// 归一化滑点值：非法输入回落到 0，避免脏值写进策略脚本
+const normalizeSlippage = (raw) => {
+  const num = typeof raw === 'number' ? raw : parseFloat(raw)
+  if (!Number.isFinite(num)) return 0
+  return Math.min(Math.max(num, SLIPPAGE_MIN), SLIPPAGE_MAX)
+}
+
+// 把滑点写入执行节点参数（节点面板不再单独展示固定滑点）
+const writeSlippageToNode = (node, value) => {
+  if (node.data?.params?.slippage?.value !== value) {
+    updateNodeData(node.id, 'slippage', value)
+  }
+  const param = getNodes.value.find(n => n.id === node.id)?.data?.params?.slippage
+  if (!param) return
+  Object.assign(param, {
+    value,
+    type: param.type || 'number',
+    label: param.label || '固定滑点',
+    min: param.min ?? SLIPPAGE_MIN,
+    max: param.max ?? SLIPPAGE_MAX,
+    step: param.step ?? 0.0001,
+    visible: false,
+  })
+}
+
+// 初始化 saveLoad（传入 strategyCapital / strategySlippage 供版本保存/加载使用）
+const saveLoad = useFlowSaveLoad(state, operations, strategyCapital, strategySlippage)
 const {
   saveFlow, saveAsNewVersion, createNewVersion,
   loadVersionFromHistory, validateFlow, ensureVersionId,
@@ -208,7 +251,45 @@ provide('selectedNodes', selectedNodes)
 provide('selectedEdges', selectedEdges)
 provide('backtestRange', backtestRange)
 provide('strategyCapital', strategyCapital)
+provide('strategySlippage', strategySlippage)
 provide('portfolioConfigs', computed(() => portfolioStore.portfolioConfigs))
+
+// 顶部滑点 → 执行节点参数
+watch(strategySlippage, (raw) => {
+  const value = normalizeSlippage(raw)
+  getNodes.value
+    .filter(node => node.data?.nodeType === 'execution')
+    .forEach(node => writeSlippageToNode(node, value))
+})
+
+// 执行节点参数 → 顶部滑点
+// 新增的执行节点沿用顶部当前值；已存在的节点以参数值为准回填顶部
+const knownNodeIds = new Set()
+watch(getNodes, (nodes) => {
+  nodes.forEach(node => {
+    if (node.data?.nodeType !== 'execution') return
+    const isNewNode = !knownNodeIds.has(node.id)
+    knownNodeIds.add(node.id)
+
+    if (isNewNode) {
+      // 新增执行节点：沿用顶部配置栏当前滑点值
+      writeSlippageToNode(node, normalizeSlippage(strategySlippage.value))
+      return
+    }
+
+    // 节点内不再展示固定滑点（改由顶部配置栏统一设置）
+    const param = node.data.params?.slippage
+    if (param && param.visible !== false) {
+      param.visible = false
+    }
+  })
+
+  const execNode = nodes.find(n => n.data?.nodeType === 'execution' && n.data.params?.slippage)
+  const value = execNode?.data.params.slippage.value
+  if (typeof value === 'number' && Number.isFinite(value) && value !== strategySlippage.value) {
+    strategySlippage.value = value
+  }
+}, { deep: true, immediate: true })
 
 watch(getNodes, (newNodes) => {
   emit('flow-nodes-updated', newNodes)
@@ -572,6 +653,31 @@ defineExpose({
   border-radius: 4px;
   background: var(--input-bg);
   transition: border-color 0.2s;
+}
+
+.backtest-config-bar .slippage-input-wrapper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--input-bg);
+  transition: border-color 0.2s;
+  flex-shrink: 0;
+}
+
+.backtest-config-bar .slippage-input-wrapper:focus-within {
+  border-color: var(--primary);
+}
+
+.backtest-config-bar .slippage-input {
+  width: 88px;
+  padding: 4px 8px;
+  font-size: 13px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  outline: none;
+  border-radius: 0;
 }
 
 .backtest-config-bar .capital-input-wrapper:focus-within {
