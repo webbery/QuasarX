@@ -44,6 +44,8 @@ namespace {
 // 回测中每 N 个 epoch 输出一次性能快照，避免长回测刷屏
 constexpr uint64_t kGraphPerfLogInterval = 200;
 
+constexpr bool kEnableMonteCarlo = false;
+
 // 决策/最后 bar 的输入快照：行情 + 基本面 + 模型特征 + 预测，一行一只标的。
 // 复盘时逐值 diff 就能定位"同一根 bar 两边算出不同信号"的环节（例如成交量口径
 // 不同 → VMD 特征不同 → raw_strength 反号）。基本面字段名取决于 FundamentalNode
@@ -936,8 +938,8 @@ void FlowSubsystem::ComputeBacktestMetrics(
     // 零成交 → 组合日收益恒为 0 → VAR/ES/EWMA/自适应 VaR/组合口径凸性 全是 0。
     // 这些 0 表示"没交易"而不是"没风险"，必须在指标层显式暴露，
     // 否则下游（前端、测试、日报）会把"零成交"误读成"零风险"。
+    const size_t fillCount = btContext ? btContext->getFillCount() : 0;
     if (btContext) {
-        const size_t fillCount = btContext->getFillCount();
         flow._collections[StatisticIndicator::TradeCount] = static_cast<float>(fillCount);
         flow._collections[StatisticIndicator::ZeroTrade]  = fillCount == 0 ? 1.0f : 0.0f;
         if (fillCount == 0) {
@@ -994,93 +996,95 @@ void FlowSubsystem::ComputeBacktestMetrics(
     }
 
     // MonteCarlo 分析
-    auto* stockExch = dynamic_cast<HistorySimulationBase*>(
-        exchangeMgr->GetExchangeByType(ExchangeType::EX_STOCK_HIST_SIM));
-    auto* exch = stockExch ? stockExch : dynamic_cast<HistorySimulationBase*>(
-        exchangeMgr->GetExchangeByType(ExchangeType::EX_ETF_HIST_SIM));
-    TradingMode trading_mode = exch ? exch->GetTradingMode() : TradingMode::T1;
-    int bars_per_year = (trading_mode == TradingMode::T1) ? 252 : 60480;
+    if constexpr (kEnableMonteCarlo) {
+        auto* stockExch = dynamic_cast<HistorySimulationBase*>(
+            exchangeMgr->GetExchangeByType(ExchangeType::EX_STOCK_HIST_SIM));
+        auto* exch = stockExch ? stockExch : dynamic_cast<HistorySimulationBase*>(
+            exchangeMgr->GetExchangeByType(ExchangeType::EX_ETF_HIST_SIM));
+        TradingMode trading_mode = exch ? exch->GetTradingMode() : TradingMode::T1;
+        int bars_per_year = (trading_mode == TradingMode::T1) ? 252 : 60480;
 
-    McSimConfig mcConfig;
-    mcConfig.trading_mode = trading_mode;
-    mcConfig.bars_per_year = bars_per_year;
-    mcConfig.n_simulations = 20000;
-    mcConfig.save_worst_paths_count = 10;   // 只保存 10 条最差路径
-    mcConfig.save_best_paths_count = 10;    // 只保存 10 条最好路径
+        McSimConfig mcConfig;
+        mcConfig.trading_mode = trading_mode;
+        mcConfig.bars_per_year = bars_per_year;
+        mcConfig.n_simulations = 20000;
+        mcConfig.save_worst_paths_count = 10;   // 只保存 10 条最差路径
+        mcConfig.save_best_paths_count = 10;    // 只保存 10 条最好路径
 
-    MonteCarloSimulator mc;
-    mc.Init(mcConfig);
-    mc.FeedReturns(daily_returns_std);
-    auto mcResult = mc.Run();
+        MonteCarloSimulator mc;
+        mc.Init(mcConfig);
+        mc.FeedReturns(daily_returns_std);
+        auto mcResult = mc.Run();
 
-    flow._collections[StatisticIndicator::BootRuinProb50]       = mcResult.ruin_prob_high;
-    flow._collections[StatisticIndicator::BootRuinProb30]       = mcResult.ruin_prob_low;
-    flow._collections[StatisticIndicator::BootReturnP5]         = mcResult.return_p5;
-    flow._collections[StatisticIndicator::BootReturnP50]        = mcResult.return_p50;
-    flow._collections[StatisticIndicator::BootReturnP95]        = mcResult.return_p95;
-    flow._collections[StatisticIndicator::BootMaxDDP50]         = mcResult.max_dd_p50;
-    flow._collections[StatisticIndicator::BootMaxDDP95]         = mcResult.max_dd_p95;
-    flow._collections[StatisticIndicator::BootMedianAnnualRet]  = mcResult.median_annual_ret;
-    flow._collections[StatisticIndicator::BootTail1PctAvgDD]    = mcResult.tail_1pct_avg_dd;
-    flow._collections[StatisticIndicator::BootMethod]           = static_cast<float>(mcResult.method);
-    flow._collections[StatisticIndicator::BootBlockSize]        = static_cast<float>(mcResult.block_size);
-    flow._collections[StatisticIndicator::BootAutocorrelation]  = mcResult.autocorrelation;
-    flow._collections[StatisticIndicator::BootNSimulations]     = static_cast<float>(mcResult.n_simulations);
-    flow._collections[StatisticIndicator::BootStressRuinProb50] = mcResult.stress_ruin_prob_high;
-    flow._collections[StatisticIndicator::BootStressRuinProb30] = mcResult.stress_ruin_prob_low;
-    flow._collections[StatisticIndicator::BootStressReturnP5]   = mcResult.stress_return_p5;
-    flow._collections[StatisticIndicator::BootStressReturnP50]  = mcResult.stress_return_p50;
-    flow._collections[StatisticIndicator::BootStressMaxDDP50]   = mcResult.stress_max_dd_p50;
-    flow._collections[StatisticIndicator::BootLiqStressRuinProb50] = mcResult.liq_stress_ruin_prob_high;
-    flow._collections[StatisticIndicator::BootLiqStressReturnP5]   = mcResult.liq_stress_return_p5;
-    flow._collections[StatisticIndicator::BootLiqStressMaxDDP50]   = mcResult.liq_stress_max_dd_p50;
-    flow._collections[StatisticIndicator::BootVolClusterStressRuinProb50] = mcResult.vol_cluster_stress_ruin_prob_high;
-    flow._collections[StatisticIndicator::BootVolClusterStressReturnP5]   = mcResult.vol_cluster_stress_return_p5;
-    flow._collections[StatisticIndicator::BootVolClusterStressMaxDDP50]   = mcResult.vol_cluster_stress_max_dd_p50;
+        flow._collections[StatisticIndicator::BootRuinProb50]       = mcResult.ruin_prob_high;
+        flow._collections[StatisticIndicator::BootRuinProb30]       = mcResult.ruin_prob_low;
+        flow._collections[StatisticIndicator::BootReturnP5]         = mcResult.return_p5;
+        flow._collections[StatisticIndicator::BootReturnP50]        = mcResult.return_p50;
+        flow._collections[StatisticIndicator::BootReturnP95]        = mcResult.return_p95;
+        flow._collections[StatisticIndicator::BootMaxDDP50]         = mcResult.max_dd_p50;
+        flow._collections[StatisticIndicator::BootMaxDDP95]         = mcResult.max_dd_p95;
+        flow._collections[StatisticIndicator::BootMedianAnnualRet]  = mcResult.median_annual_ret;
+        flow._collections[StatisticIndicator::BootTail1PctAvgDD]    = mcResult.tail_1pct_avg_dd;
+        flow._collections[StatisticIndicator::BootMethod]           = static_cast<float>(mcResult.method);
+        flow._collections[StatisticIndicator::BootBlockSize]        = static_cast<float>(mcResult.block_size);
+        flow._collections[StatisticIndicator::BootAutocorrelation]  = mcResult.autocorrelation;
+        flow._collections[StatisticIndicator::BootNSimulations]     = static_cast<float>(mcResult.n_simulations);
+        flow._collections[StatisticIndicator::BootStressRuinProb50] = mcResult.stress_ruin_prob_high;
+        flow._collections[StatisticIndicator::BootStressRuinProb30] = mcResult.stress_ruin_prob_low;
+        flow._collections[StatisticIndicator::BootStressReturnP5]   = mcResult.stress_return_p5;
+        flow._collections[StatisticIndicator::BootStressReturnP50]  = mcResult.stress_return_p50;
+        flow._collections[StatisticIndicator::BootStressMaxDDP50]   = mcResult.stress_max_dd_p50;
+        flow._collections[StatisticIndicator::BootLiqStressRuinProb50] = mcResult.liq_stress_ruin_prob_high;
+        flow._collections[StatisticIndicator::BootLiqStressReturnP5]   = mcResult.liq_stress_return_p5;
+        flow._collections[StatisticIndicator::BootLiqStressMaxDDP50]   = mcResult.liq_stress_max_dd_p50;
+        flow._collections[StatisticIndicator::BootVolClusterStressRuinProb50] = mcResult.vol_cluster_stress_ruin_prob_high;
+        flow._collections[StatisticIndicator::BootVolClusterStressReturnP5]   = mcResult.vol_cluster_stress_return_p5;
+        flow._collections[StatisticIndicator::BootVolClusterStressMaxDDP50]   = mcResult.vol_cluster_stress_max_dd_p50;
 
-    INFO("MonteCarlo Analysis:\n{}", mcResult.toString());
-    INFO("[Backtest][RSS] after MonteCarlo: {:.1f} MB", getProcessRSS());
+        INFO("MonteCarlo Analysis:\n{}", mcResult.toString());
+        INFO("[Backtest][RSS] after MonteCarlo: {:.1f} MB", getProcessRSS());
 
-    auto& mcPaths = flow._mcPaths;
-    for (const auto& p : mcResult.worst_paths) {
-        FlowSubsystem::McPathDetail d;
-        d.total_return = p.total_return;
-        d.max_drawdown = p.max_drawdown;
-        d.win_rate = p.win_rate;
-        d.longest_win_streak = p.longest_win_streak;
-        d.longest_loss_streak = p.longest_loss_streak;
-        d.max_dd_bar_index = p.max_dd_bar_index;
-        d.vol_ratio = p.vol_ratio;
-        d.equity_curve.assign(p.equity_curve.begin(), p.equity_curve.end());
-        mcPaths.worst_paths.push_back(d);
+        auto& mcPaths = flow._mcPaths;
+        for (const auto& p : mcResult.worst_paths) {
+            FlowSubsystem::McPathDetail d;
+            d.total_return = p.total_return;
+            d.max_drawdown = p.max_drawdown;
+            d.win_rate = p.win_rate;
+            d.longest_win_streak = p.longest_win_streak;
+            d.longest_loss_streak = p.longest_loss_streak;
+            d.max_dd_bar_index = p.max_dd_bar_index;
+            d.vol_ratio = p.vol_ratio;
+            d.equity_curve.assign(p.equity_curve.begin(), p.equity_curve.end());
+            mcPaths.worst_paths.push_back(d);
+        }
+        for (const auto& p : mcResult.best_paths) {
+            FlowSubsystem::McPathDetail d;
+            d.total_return = p.total_return;
+            d.max_drawdown = p.max_drawdown;
+            d.win_rate = p.win_rate;
+            d.longest_win_streak = p.longest_win_streak;
+            d.longest_loss_streak = p.longest_loss_streak;
+            d.max_dd_bar_index = p.max_dd_bar_index;
+            d.vol_ratio = p.vol_ratio;
+            d.equity_curve.assign(p.equity_curve.begin(), p.equity_curve.end());
+            mcPaths.best_paths.push_back(d);
+        }
+        auto convertPathDetail = [](const PathDetail& p) -> FlowSubsystem::McPathDetail {
+            FlowSubsystem::McPathDetail d;
+            d.total_return = p.total_return;
+            d.max_drawdown = p.max_drawdown;
+            d.win_rate = p.win_rate;
+            d.longest_win_streak = p.longest_win_streak;
+            d.longest_loss_streak = p.longest_loss_streak;
+            d.max_dd_bar_index = p.max_dd_bar_index;
+            d.vol_ratio = p.vol_ratio;
+            d.equity_curve.assign(p.equity_curve.begin(), p.equity_curve.end());
+            return d;
+        };
+        mcPaths.median_path = convertPathDetail(mcResult.median_path);
+        mcPaths.p10_path = convertPathDetail(mcResult.p10_path);
+        mcPaths.p90_path = convertPathDetail(mcResult.p90_path);
     }
-    for (const auto& p : mcResult.best_paths) {
-        FlowSubsystem::McPathDetail d;
-        d.total_return = p.total_return;
-        d.max_drawdown = p.max_drawdown;
-        d.win_rate = p.win_rate;
-        d.longest_win_streak = p.longest_win_streak;
-        d.longest_loss_streak = p.longest_loss_streak;
-        d.max_dd_bar_index = p.max_dd_bar_index;
-        d.vol_ratio = p.vol_ratio;
-        d.equity_curve.assign(p.equity_curve.begin(), p.equity_curve.end());
-        mcPaths.best_paths.push_back(d);
-    }
-    auto convertPathDetail = [](const PathDetail& p) -> FlowSubsystem::McPathDetail {
-        FlowSubsystem::McPathDetail d;
-        d.total_return = p.total_return;
-        d.max_drawdown = p.max_drawdown;
-        d.win_rate = p.win_rate;
-        d.longest_win_streak = p.longest_win_streak;
-        d.longest_loss_streak = p.longest_loss_streak;
-        d.max_dd_bar_index = p.max_dd_bar_index;
-        d.vol_ratio = p.vol_ratio;
-        d.equity_curve.assign(p.equity_curve.begin(), p.equity_curve.end());
-        return d;
-    };
-    mcPaths.median_path = convertPathDetail(mcResult.median_path);
-    mcPaths.p10_path = convertPathDetail(mcResult.p10_path);
-    mcPaths.p90_path = convertPathDetail(mcResult.p90_path);
 
     // 协方差诊断（多资产时）
     if (btContext && btContext->assetSnapshotCount() > 0) {
@@ -1140,22 +1144,37 @@ void FlowSubsystem::ComputeBacktestMetrics(
         }
     }
 
-    // === 拖累成本指标 ===
-    double totalFrictionCost = btContext ? btContext->getTotalFrictionCost() : 0.0;
-    double totalFrictionCostRatio = totalFrictionCost / initial_capital;
+    // === 摩擦成本指标 ===
+    const double totalFrictionCost = btContext ? btContext->getTotalFrictionCost() : 0.0;
+    const double commissionCost = btContext ? btContext->getFrictionCost(CostKind::Commission) : 0.0;
+    const double stampDutyCost  = btContext ? btContext->getFrictionCost(CostKind::StampDuty) : 0.0;
+    const double slippageCost   = btContext ? btContext->getFrictionCost(CostKind::Slippage) : 0.0;
+
+    const double frictionRatio = (initial_capital > 0.0) ? totalFrictionCost / initial_capital : 0.0;
     double dragCostToReturn = 0.0;
     if (std::abs(total_return) > 1e-6) {
-        dragCostToReturn = totalFrictionCostRatio / std::abs(total_return);
+        dragCostToReturn = frictionRatio / std::abs(total_return);
     }
-    flow._collections[StatisticIndicator::DragCostToReturn] = static_cast<float>(dragCostToReturn);
+    const double frictionPerTrade = (fillCount > 0)
+        ? totalFrictionCost / static_cast<double>(fillCount) : 0.0;
+
+    flow._collections[StatisticIndicator::FrictionTotal]      = static_cast<float>(totalFrictionCost);
+    flow._collections[StatisticIndicator::FrictionCommission] = static_cast<float>(commissionCost);
+    flow._collections[StatisticIndicator::FrictionStampDuty]  = static_cast<float>(stampDutyCost);
+    flow._collections[StatisticIndicator::FrictionSlippage]   = static_cast<float>(slippageCost);
+    flow._collections[StatisticIndicator::FrictionRatio]      = static_cast<float>(frictionRatio);
+    flow._collections[StatisticIndicator::FrictionPerTrade]   = static_cast<float>(frictionPerTrade);
+    flow._collections[StatisticIndicator::DragCostToReturn]    = static_cast<float>(dragCostToReturn);
 
     // === 两融持有成本指标 ===
-    double totalHoldingCost = btContext ? btContext->getTotalHoldingCost() : 0.0;
-    double holdingCostRatio = totalHoldingCost / initial_capital;
+    const double totalHoldingCost = btContext ? btContext->getTotalHoldingCost() : 0.0;
+    const double holdingCostRatio = (initial_capital > 0.0) ? totalHoldingCost / initial_capital : 0.0;
     double holdingCostToReturn = 0.0;
     if (std::abs(total_return) > 1e-6) {
         holdingCostToReturn = holdingCostRatio / std::abs(total_return);
     }
+    flow._collections[StatisticIndicator::HoldingCostTotal]    = static_cast<float>(totalHoldingCost);
+    flow._collections[StatisticIndicator::HoldingCostRatio]    = static_cast<float>(holdingCostRatio);
     flow._collections[StatisticIndicator::HoldingCostToReturn] = static_cast<float>(holdingCostToReturn);
 }
 

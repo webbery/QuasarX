@@ -594,28 +594,27 @@ StrategyStatus StrategySubSystem::InitStrategy(const String& strategyName, const
                 bool hasMinFee     = readNum("minFee", minFee);
                 bool hasSlippage   = readNum("slippage", slippageRate);
 
-                if (hasCommission || hasStampDuty || hasMinFee || hasSlippage) {
-                    // 从 margin 段读取两融费率
-                    double financingRate = 0.0, securitiesLendingRate = 0.0;
-                    if (script.contains("margin") && script["margin"].is_object()) {
-                        const auto& margin = script["margin"];
-                        if (margin.contains("financingRate") && margin["financingRate"].is_number()) {
-                            financingRate = margin["financingRate"].get<double>();
-                        }
-                        if (margin.contains("securitiesLendingRate") && margin["securitiesLendingRate"].is_number()) {
-                            securitiesLendingRate = margin["securitiesLendingRate"].get<double>();
-                        }
+                // 从 margin 段读取两融费率
+                double financingRate = 0.0, securitiesLendingRate = 0.0;
+                if (script.contains("margin") && script["margin"].is_object()) {
+                    const auto& margin = script["margin"];
+                    if (margin.contains("financingRate") && margin["financingRate"].is_number()) {
+                        financingRate = margin["financingRate"].get<double>();
                     }
-                    CostProfile profile = CostProfile::ForStock(
-                        hasCommission ? commissionRate : trading_cost::kDefaultCommissionRate,
-                        hasStampDuty  ? stampDutyRate  : trading_cost::kDefaultStampDutyRate,
-                        hasMinFee     ? minFee         : trading_cost::kDefaultMinFee,
-                        hasSlippage   ? slippageRate   : trading_cost::kDefaultSlippageRate,
-                        financingRate,
-                        securitiesLendingRate);
-                    _agentSystem->SetStrategyCostProfile(strategyName, profile);
-                    break;  // 只取第一个 execution 节点的成本配置
+                    if (margin.contains("securitiesLendingRate") && margin["securitiesLendingRate"].is_number()) {
+                        securitiesLendingRate = margin["securitiesLendingRate"].get<double>();
+                    }
                 }
+                // 未显式配置的费率取缺省值，档案始终已知
+                CostProfile profile = CostProfile::ForStock(
+                    hasCommission ? commissionRate : trading_cost::kDefaultCommissionRate,
+                    hasStampDuty  ? stampDutyRate  : trading_cost::kDefaultStampDutyRate,
+                    hasMinFee     ? minFee         : trading_cost::kDefaultMinFee,
+                    hasSlippage   ? slippageRate   : trading_cost::kDefaultSlippageRate,
+                    financingRate,
+                    securitiesLendingRate);
+                _agentSystem->SetStrategyCostProfile(strategyName, profile);
+                break;  // 只取第一个 execution 节点的成本配置
             }
         }
     }

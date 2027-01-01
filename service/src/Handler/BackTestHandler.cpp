@@ -719,6 +719,51 @@ void BackTestHandler::post(const httplib::Request& req, httplib::Response& res) 
         }
     }
 
+    // === 10c. 摩擦成本 ===
+    {
+        auto indicatorValue = [&indicators](StatisticIndicator ind) -> double {
+            for (const auto& item : indicators) {
+                if (item.first != ind) continue;
+                if (item.second.index() == 0) return std::get<float>(item.second);
+                const auto& lst = std::get<1>(item.second);
+                if (!lst.empty()) return lst.back();
+            }
+            return 0.0;
+        };
+
+        nlohmann::json friction;
+        friction["total"] = indicatorValue(StatisticIndicator::FrictionTotal);
+        friction["commission"] = indicatorValue(StatisticIndicator::FrictionCommission);
+        friction["stamp_duty"] = indicatorValue(StatisticIndicator::FrictionStampDuty);
+        friction["slippage"] = indicatorValue(StatisticIndicator::FrictionSlippage);
+        friction["ratio_to_capital"] = indicatorValue(StatisticIndicator::FrictionRatio);
+        friction["per_trade"] = indicatorValue(StatisticIndicator::FrictionPerTrade);
+        friction["drag_cost_to_return"] = indicatorValue(StatisticIndicator::DragCostToReturn);
+        friction["trade_count"] = indicatorValue(StatisticIndicator::TradeCount);
+
+        friction["holding_cost"] = indicatorValue(StatisticIndicator::HoldingCostTotal);
+        friction["holding_cost_ratio"] = indicatorValue(StatisticIndicator::HoldingCostRatio);
+        friction["holding_cost_to_return"] = indicatorValue(StatisticIndicator::HoldingCostToReturn);
+
+        const CostProfile profile = flowSubsystem->GetStrategyCostProfile(strategyName);
+        nlohmann::json profileJson;
+        profileJson["known"] = profile.known();
+        profileJson["commission_rate"] = profile.commissionRate();
+        profileJson["stamp_duty_rate"] = profile.stampDutyRate();
+        profileJson["min_fee"] = profile.minFee();
+        profileJson["slippage_rate"] = profile.slippageRate();
+        profileJson["financing_rate"] = profile.financingRate();
+        profileJson["securities_lending_rate"] = profile.securitiesLendingRate();
+        friction["profile"] = std::move(profileJson);
+
+        results["friction"] = std::move(friction);
+        INFO("[Backtest] Friction: total={:.2f} commission={:.2f} stamp_duty={:.2f} slippage={:.2f} "
+             "ratio={:.4f} trades={:.0f}",
+             friction["total"].get<double>(), friction["commission"].get<double>(),
+             friction["stamp_duty"].get<double>(), friction["slippage"].get<double>(),
+             friction["ratio_to_capital"].get<double>(), friction["trade_count"].get<double>());
+    }
+
     // === 11. 收集蒙特卡洛模拟路径数据（供前端可视化）===
     {
         auto mcPaths = flowSubsystem->GetBacktestMcPaths(strategyName);

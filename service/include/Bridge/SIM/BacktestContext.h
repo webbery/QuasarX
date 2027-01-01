@@ -4,6 +4,7 @@
 #include "Bridge/SIM/StockPositionManager.h"
 #include "Bridge/LedgerStore.h"
 #include "Bridge/StrategyCapital.h"  // MarginConfig
+#include "Util/TradingCost.h"        // CostKind
 #include "Metric/CUSUMDetector.h"
 #include <boost/lockfree/queue.hpp>
 #include <atomic>
@@ -187,9 +188,32 @@ public:
     const Vector<time_t>& getAssetSnapshotDates() const noexcept { return _assetSnapshotDates; }
     const Vector<Map<symbol_t, double>>& getAssetValues() const noexcept { return _assetValues; }
 
-    // === 摩擦成本累计 ===
-    void addFrictionCost(double cost) noexcept { _totalFrictionCost += cost; }
-    double getTotalFrictionCost() const noexcept { return _totalFrictionCost; }
+    // === 摩擦成本累计（按费用种类分项）===
+    // 交易时点摩擦按 CostKind 分项累计：佣金 / 印花税 / 滑点。
+    void addFrictionCost(CostKind kind, double amount) {
+        if (amount == 0.0) return;
+        std::lock_guard<std::mutex> lock(_frictionMtx);
+        _frictionByKind[kind] += amount;
+    }
+
+    /// @brief 取某一类摩擦成本
+    double getFrictionCost(CostKind kind) const {
+        std::lock_guard<std::mutex> lock(_frictionMtx);
+        auto it = _frictionByKind.find(kind);
+        return it != _frictionByKind.end() ? it->second : 0.0;
+    }
+
+    Map<CostKind, double> getFrictionByKind() const {
+        std::lock_guard<std::mutex> lock(_frictionMtx);
+        return _frictionByKind;
+    }
+
+    double getTotalFrictionCost() const {
+        std::lock_guard<std::mutex> lock(_frictionMtx);
+        double sum = 0.0;
+        for (const auto& [kind, amount] : _frictionByKind) sum += amount;
+        return sum;
+    }
 
     // === 持有期成本累计（融资利息 + 融券费）===
     void addHoldingCost(const MarginHoldingCost& cost) noexcept { _holdingCost.Add(cost); }
@@ -335,8 +359,9 @@ private:
     Vector<time_t> _assetSnapshotDates;
     Vector<Map<symbol_t, double>> _assetValues;
 
-    // 摩擦成本累计（佣金 + 印花税 + 滑点）
-    double _totalFrictionCost = 0.0;
+    // 摩擦成本累计（按费用种类分项：佣金 / 印花税 / 滑点）
+    Map<CostKind, double> _frictionByKind;
+    mutable std::mutex _frictionMtx;
 
     // 持有期成本累计（融资利息 + 融券费）
     MarginHoldingCost _holdingCost;

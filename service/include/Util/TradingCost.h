@@ -243,6 +243,14 @@ struct CostProfile {
         }
         return 0.0;
     }
+
+    /// @brief 取滑点率（按成交金额）
+    double slippageRate() const {
+        for (const auto& f : _tradeFees) {
+            if (f._kind == CostKind::Slippage) return f._rate;
+        }
+        return 0.0;
+    }
 };
 
 /**

@@ -117,6 +117,16 @@ enum class StatisticIndicator: char {
   TradeCount,            // 成交笔数（OrderReport 累计，0 表示全程无成交）
   ZeroTrade,             // 零成交标记：1 = 零成交，风险指标为 0 属"无交易"而非"无风险"
   HoldingCostToReturn,   // 两融持有成本/收益比 = 总持有成本 / 总收益绝对值
+
+  // 摩擦成本（交易时点：佣金 + 印花税 + 滑点）
+  FrictionTotal,         // 摩擦成本合计
+  FrictionCommission,    // 佣金合计
+  FrictionStampDuty,     // 印花税合计
+  FrictionSlippage,      // 滑点合计
+  FrictionRatio,         // 摩擦成本 / 初始资金
+  FrictionPerTrade,      // 摩擦成本 / 成交笔数
+  HoldingCostTotal,      // 两融持有成本合计（融资利息 + 融券费）
+  HoldingCostRatio,      // 两融持有成本 / 初始资金
 };
 
 class ICommission {

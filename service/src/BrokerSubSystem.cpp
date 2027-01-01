@@ -511,6 +511,24 @@ StringView BrokerSubSystem::GetIndicatorName(StatisticIndicator indicator) {
   case StatisticIndicator::HoldingCostToReturn:
     return "holding_cost_to_return";
 
+  // 摩擦成本
+  case StatisticIndicator::FrictionTotal:
+    return "friction_total";
+  case StatisticIndicator::FrictionCommission:
+    return "friction_commission";
+  case StatisticIndicator::FrictionStampDuty:
+    return "friction_stamp_duty";
+  case StatisticIndicator::FrictionSlippage:
+    return "friction_slippage";
+  case StatisticIndicator::FrictionRatio:
+    return "friction_ratio";
+  case StatisticIndicator::FrictionPerTrade:
+    return "friction_per_trade";
+  case StatisticIndicator::HoldingCostTotal:
+    return "holding_cost_total";
+  case StatisticIndicator::HoldingCostRatio:
+    return "holding_cost_ratio";
+
   // CUSUM 变点检测指标
   case StatisticIndicator::CUSUMChangePoints:
     return "cusum_change_points";

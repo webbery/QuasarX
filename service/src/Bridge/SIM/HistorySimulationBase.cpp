@@ -238,10 +238,14 @@ bool HistorySimulationBase::OrderReport(BacktestContext* context, order_id id, c
     TradeFees charged = context->adjustPosition(orderCtx->_order._symbol, delta, report._price,
                                                 credit, marginRatio);
 
-    // 摩擦成本累计：实际收取的费用 + 滑点绝对值
-    double slipDiff = (order._flag == 1) ? 0.0
-                                        : (report._trade_amount - (order._volume * order._price));
-    context->addFrictionCost(charged.total() + std::abs(slipDiff));
+    // 摩擦成本累计：按费用种类分项记账
+    // 滑点 = |成交额 − 委托量 × 委托价|。撮合基准价与委托价同源（Current 用委托价，
+    // NextTrade 委托价取下一根 bar 收盘价），两者之差即滑点模型的滑移量。
+    // 开仓腿与平仓腿都计入：平仓腿同样吃了滑点，盈亏里已经体现，摩擦不能漏。
+    double slipDiff = report._trade_amount - (order._volume * order._price);
+    context->addFrictionCost(CostKind::Commission, charged.commission);
+    context->addFrictionCost(CostKind::StampDuty, charged.stampTax);
+    context->addFrictionCost(CostKind::Slippage, std::abs(slipDiff));
 
     // 成交计数：回测里唯一的成交落点（零成交自检依赖它，见 ComputeBacktestMetrics）
     context->recordFill();
